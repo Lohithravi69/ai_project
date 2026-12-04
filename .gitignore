@@ -17,3 +17,8 @@ frontend/.venv/
 *.egg-info/
 extensions/aidex/node_modules/
 extensions/aidex/out/
+local_dev.db
+*.log
+repositories/
+scratch/
+*.tsbuildinfo

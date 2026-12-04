@@ -8,6 +8,7 @@ router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
+@router.get("/api/health")
 async def health_check() -> dict[str, object]:
     settings = get_settings()
     guard = RuntimeGuard(settings)

@@ -6,6 +6,15 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
+class GitHubTokenTestRequest(BaseModel):
+    token: str = Field(min_length=1)
+
+
+class GitHubTokenTestResponse(BaseModel):
+    valid: bool
+    login: str | None = None
+
+
 class GitHubConnectionCreate(BaseModel):
     account_name: str = Field(min_length=1, max_length=255)
     token: str = Field(min_length=1)
@@ -19,9 +28,26 @@ class GitHubConnectionRead(BaseModel):
     created_at: datetime
 
 
+class AISettingsPayload(BaseModel):
+    gemini_api_key: str | None = None
+    openai_api_key: str | None = None
+    groq_api_key: str | None = None
+    ollama_base_url: str | None = None
+    ai_provider: str | None = "auto"
+
+
+class AISettingsResponse(BaseModel):
+    has_gemini: bool = False
+    has_openai: bool = False
+    has_groq: bool = False
+    ollama_base_url: str = "http://localhost:11434"
+    ai_provider: str = "auto"
+    active_engine: str = "Dynamic AST & Universal LLM"
+
+
 class GitHubSyncRequest(BaseModel):
     connection_id: str
-    token: str
+    token: str | None = None
 
 
 class GitHubSyncResponse(BaseModel):
@@ -52,7 +78,7 @@ class RepositoryRead(BaseModel):
 
 
 class ScanRequest(BaseModel):
-    repository_id: str
+    token: str | None = None
 
 
 class ScanResponse(BaseModel):
@@ -65,8 +91,8 @@ class FileSummaryRead(BaseModel):
     id: str
     repository_id: str
     path: str
-    language: str
-    summary: str
+    language: str = "text"
+    summary: str = ""
     symbols_json: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
@@ -85,7 +111,7 @@ class ProjectSummaryRead(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    repository_id: str
+    repository_id: str | None = None
     question: str = Field(min_length=1)
     session_id: str | None = None
 
@@ -553,6 +579,212 @@ class VersionPlanRequest(BaseModel):
 
 class RecommendationAction(BaseModel):
     action: str = Field(pattern="^(approve|dismiss)$")
+
+
+# ── Auth schemas ────────────────────────────────────────────────────────────
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+
+
+class TokenRefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=1)
+
+
+class UserRead(BaseModel):
+    id: str
+    username: str
+    role: str
+    is_active: bool
+    created_at: datetime | None = None
+    last_login_at: datetime | None = None
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    user: UserRead
+
+
+class ApiKeyResponse(BaseModel):
+    api_key: str
+    name: str
+
+
+class ApiKeyCreateRequest(BaseModel):
+    name: str = Field(default="cli", max_length=255)
+
+
+# ── Passkey / Biometric schemas ─────────────────────────────────────────────
+
+
+class PasskeyStatusResponse(BaseModel):
+    has_owner: bool
+    has_passkeys: bool
+    has_master_passkey: bool
+    owner_username: str
+    passkeys_count: int
+
+
+class PasskeyRegistrationOptionsRequest(BaseModel):
+    device_name: str | None = None
+
+
+class PasskeyRegistrationOptionsResponse(BaseModel):
+    options: dict[str, Any]
+    session_id: str
+
+
+class PasskeyRegistrationVerifyRequest(BaseModel):
+    session_id: str
+    credential: dict[str, Any]
+    device_name: str = "Windows Hello / Passkey"
+
+
+class PasskeyAuthOptionsResponse(BaseModel):
+    options: dict[str, Any]
+    session_id: str
+
+
+class PasskeyAuthVerifyRequest(BaseModel):
+    session_id: str
+    credential: dict[str, Any]
+
+
+class MasterPasskeyLoginRequest(BaseModel):
+    passkey: str = Field(min_length=1)
+
+
+class MasterPasskeySetRequest(BaseModel):
+    passkey: str = Field(min_length=4)
+
+
+class PasskeyCredentialRead(BaseModel):
+    id: str
+    credential_id: str
+    device_name: str
+    created_at: datetime | None = None
+    last_used_at: datetime | None = None
+
+
+# ── Live Webpage Biometric Schemas ──────────────────────────────────────────
+
+
+class BiometricEnrollRequest(BaseModel):
+    biometric_type: str = Field(default="fingerprint")  # "fingerprint" | "face" | "device"
+    template: str = Field(min_length=8)  # Base64 or hash string of biometric landmark / touch key
+    label: str = Field(default="Owner Biometric", max_length=128)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class BiometricVerifyRequest(BaseModel):
+    biometric_type: str = Field(default="fingerprint")
+    template: str = Field(min_length=8)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class BiometricRead(BaseModel):
+    id: str
+    biometric_type: str
+    label: str
+    confidence_threshold: float = 0.85
+    created_at: datetime | None = None
+    last_used_at: datetime | None = None
+
+
+class BiometricStatusResponse(BaseModel):
+    has_owner: bool
+    has_biometrics: bool
+    has_passkeys: bool
+    has_master_passkey: bool
+    owner_username: str
+    enrolled_types: list[str]
+    biometrics_count: int
+    passkeys_count: int
+
+
+# ── File workspace schemas ──────────────────────────────────────────────────
+
+
+class FileContentRead(BaseModel):
+    path: str
+    language: str
+    content: str
+    size: int
+
+
+class FileFixRequest(BaseModel):
+    path: str
+    instruction: str = Field(default="Fix bugs and improve the code while preserving its purpose.")
+
+
+class FileFixResponse(BaseModel):
+    path: str
+    suggested_content: str
+    explanation: str = ""
+    improvements: list[str] = Field(default_factory=list)
+    applied: bool = False
+
+
+class FileApplyRequest(BaseModel):
+    path: str
+    content: str
+
+
+class FileApplyResponse(BaseModel):
+    path: str
+    applied: bool
+    size: int
+    rescan_status: str
+
+
+# ── Deployment schemas ──────────────────────────────────────────────────────
+
+
+class DeployCheckSchema(BaseModel):
+    name: str
+    status: str
+    detail: str = ""
+    fix_file: str | None = None
+
+
+class DeployRequest(BaseModel):
+    port: int | None = None
+
+
+class DeployResponse(BaseModel):
+    repository_id: str
+    repository_name: str
+    project_type: str
+    port: int | None = None
+    url: str | None = None
+    status: str
+    checks: list[DeployCheckSchema] = Field(default_factory=list)
+    message: str = ""
+
+
+class DeployVerifyResponse(BaseModel):
+    repository_id: str
+    status: str
+    url: str | None = None
+    healthy: bool
+    detail: str
+
+
+class DeployFixResponse(BaseModel):
+    repository_id: str
+    checks: list[DeployCheckSchema] = Field(default_factory=list)
+    applied_fixes: list[dict[str, Any]] = Field(default_factory=list)
+    deployment: DeployResponse | None = None
+    message: str = ""
 
 
 GitHubSyncResponse.model_rebuild()

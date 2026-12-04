@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import get_settings
 from backend.database.models import GitHubConnection, RepositoryRecord
 from backend.github.client import GitHubClient
+from backend.security.crypto import decrypt_secret, encrypt_secret
 
 
 class GitHubService:
@@ -23,6 +24,7 @@ class GitHubService:
         connection = GitHubConnection(
             account_name=account_name,
             token_masked=self._mask_token(token),
+            token_encrypted=encrypt_secret(token),
             user_login=login,
             metadata_json={"source": "github", "scopes": "repo"},
         )
@@ -31,11 +33,24 @@ class GitHubService:
         await self.session.refresh(connection)
         return connection
 
-    async def sync_repositories(self, connection_id: str, token: str) -> list[RepositoryRecord]:
-        client = GitHubClient(token)
+    async def get_connection_token(self, connection_id: str) -> str | None:
+        connection = await self.session.get(GitHubConnection, connection_id)
+        if connection is None or not connection.token_encrypted:
+            return None
+        try:
+            return decrypt_secret(connection.token_encrypted)
+        except Exception:
+            return None
+
+    async def sync_repositories(self, connection_id: str, token: str | None = None) -> list[RepositoryRecord]:
         connection = await self.session.get(GitHubConnection, connection_id)
         if not connection:
             raise ValueError("GitHub connection not found")
+        if not token:
+            token = await self.get_connection_token(connection_id)
+        if not token:
+            raise ValueError("No GitHub token available for this connection")
+        client = GitHubClient(token)
 
         repositories: list[RepositoryRecord] = []
         for repo_info in client.list_repositories():

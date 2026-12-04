@@ -23,21 +23,24 @@ class MemoryService:
 
     def __init__(self, settings: Optional[object] = None) -> None:
         self.settings = settings or get_settings()
-        self.redis = aioredis.from_url(self.settings.redis_url, decode_responses=True)
+        self.redis = aioredis.from_url(self.settings.redis_url, decode_responses=True) if self.settings.redis_url else None
         self.chroma = ChromaService(self.settings.chroma_persist_directory)
         self.ollama = OllamaClient(self.settings.ollama_base_url, self.settings.ollama_chat_model, self.settings.ollama_embed_model)
         self.short_term_ttl = int(getattr(self.settings, "short_term_memory_ttl_seconds", 60 * 60 * 24))
 
     async def store_short_term(self, session_id: str, content: str, metadata: Optional[Dict[str, Any]] = None) -> str:
         item = {"id": str(uuid4()), "content": content, "metadata": metadata or {}, "ts": datetime.now(timezone.utc).isoformat()}
-        key = f"memory:short:{session_id}"
-        await self.redis.rpush(key, json.dumps(item))
-        await self.redis.expire(key, self.short_term_ttl)
+        if self.redis:
+            key = f"memory:short:{session_id}"
+            await self.redis.rpush(key, json.dumps(item))
+            await self.redis.expire(key, self.short_term_ttl)
         # audit in DB
         await self._insert_conversation_memory_row(session=None, session_id=session_id, memory_type="short_term", title=None, content=content, metadata=item["metadata"], embedding_ref=None)
         return item["id"]
 
     async def retrieve_short_term(self, session_id: str, k: int = 10) -> List[Dict[str, Any]]:
+        if not self.redis:
+            return []
         key = f"memory:short:{session_id}"
         length = await self.redis.llen(key)
         if length == 0:

@@ -28,9 +28,11 @@ class Retriever:
         self.memory = memory
 
     async def retrieve(self, query: str, repository_id: str | None = None, top_k: int = 8, chunk_type: str | None = None) -> List[Dict[str, Any]]:
-        query_emb = await self.ollama.embed_text(query)
-
-        chroma_hits = self.chroma.search(query_embedding=query_emb, repository_id=repository_id or "", top_k=top_k * 2, chunk_type=chunk_type)
+        try:
+            query_emb = await self.ollama.embed_text(query)
+            chroma_hits = self.chroma.search(query_embedding=query_emb, repository_id=repository_id or "", top_k=top_k * 2, chunk_type=chunk_type)
+        except Exception:
+            chroma_hits = []
 
         short_term = await self.memory.retrieve_short_term(session_id=repository_id or "", k=5) if repository_id else []
 

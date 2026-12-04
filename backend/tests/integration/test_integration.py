@@ -10,7 +10,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 
@@ -45,12 +44,6 @@ async def test_db():
     yield async_session
     
     await engine.dispose()
-
-
-@pytest.fixture
-def client():
-    """Create a test client for the FastAPI app."""
-    return TestClient(app)
 
 
 class TestChunking:
@@ -150,13 +143,13 @@ class TestAPI:
             # Should handle gracefully
             assert response.status_code in [200, 400]
     
-    def test_analyze_repository_endpoint(self, client):
-        """Test repository analysis endpoint."""
+    def test_analyze_repository_endpoint(self, client, tmp_path):
+        """Test repository analysis endpoint against a small temp directory."""
+        (tmp_path / "sample.py").write_text("def hello():\n    return 42\n", encoding="utf-8")
         response = client.post(
             "/api/v2/repository/analyze",
-            json={"repository_id": "test-repo", "repo_root": None},
+            json={"repository_id": "test-repo", "repo_root": str(tmp_path)},
         )
-        # May fail due to missing repo, but endpoint should be callable
         assert response.status_code in [200, 400, 404]
     
     def test_project_health_endpoint(self, client):

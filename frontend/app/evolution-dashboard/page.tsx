@@ -85,7 +85,7 @@ export default function EvolutionDashboardPage() {
           </div>
           <textarea className="w-full border rounded-md p-2 text-sm min-h-[80px] font-mono" value={fileContent} onChange={(e) => setFileContent(e.currentTarget.value)} placeholder="Paste file content..." />
           {Object.keys(files).length > 0 && (
-            <div className="flex flex-wrap gap-1"> {Object.keys(files).map((name) => <Badge key={name} className="cursor-pointer" onClick={() => removeFile(name)}>{name} x</Badge>)} </div>
+            <div className="flex flex-wrap gap-1"> {Object.keys(files).map((name, idx) => <Badge key={`${name}-${idx}`} className="cursor-pointer" onClick={() => removeFile(name)}>{name} x</Badge>)} </div>
           )}
           <textarea className="w-full border rounded-md p-2 text-sm min-h-[60px] font-mono" value={reqContent} onChange={(e) => setReqContent(e.currentTarget.value)} placeholder="Paste requirements.txt content (optional)" />
           <div className="flex gap-2 items-center">

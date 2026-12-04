@@ -48,3 +48,52 @@ export type SearchResult = {
   metadata: Record<string, unknown>;
   score: number;
 };
+
+export type FileContent = {
+  path: string;
+  language: string;
+  content: string;
+  size: number;
+};
+
+export type DeployCheck = {
+  name: string;
+  status: string;
+  detail: string;
+  fix_file: string | null;
+};
+
+export type Deployment = {
+  repository_id: string;
+  repository_name: string;
+  project_type: string;
+  port: number | null;
+  url: string | null;
+  status: string;
+  checks: DeployCheck[];
+  message: string;
+};
+
+export type DeployVerify = {
+  repository_id: string;
+  status: string;
+  url: string | null;
+  healthy: boolean;
+  detail: string;
+};
+
+export type DeployFix = {
+  repository_id: string;
+  checks: DeployCheck[];
+  applied_fixes: Array<{ path: string; check: string }>;
+  deployment: Deployment | null;
+  message: string;
+};
+
+export type FileFixResult = {
+  path: string;
+  suggested_content: string;
+  explanation?: string;
+  improvements?: string[];
+  applied?: boolean;
+};

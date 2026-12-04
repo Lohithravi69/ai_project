@@ -123,7 +123,7 @@ class RepositorySyncService:
     async def _index_file(self, repository_id: str, file_path: Path, content: str, execution_id: str) -> int:
         parsed = self.scanner.parser.parse(file_path, content)
         await self.graph.delete_file(self.session, repository_id, file_path)
-        file_record = await self.scanner._upsert_file(repository_id, file_path, parsed, content)
+        _, file_record = await self.scanner._upsert_file(repository_id, file_path, parsed, content)
         await self._clear_existing_chunks(file_record)
         await self.scanner._upsert_chunks(repository_id, file_record, content)
         await self.graph.sync_file(self.session, repository_id, file_path, parsed)
