@@ -1,35 +1,26 @@
-"use client";
+'use client';
 
-import { useMemo, useState } from "react";
-import { getConversationMemory } from "../../lib/api";
+import { useEffect, useMemo, useState } from 'react';
+import { getConversationMemory } from '../../lib/api';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
+import { Input } from '../../components/ui/input';
+import { Button } from '../../components/ui/button';
+import { Badge } from '../../components/ui/badge';
+import { useWorkspace } from '../../lib/workspace-context';
 
 export default function MemoryViewerPage() {
-  const [repositoryId, setRepositoryId] = useState("");
-  const [sessionId, setSessionId] = useState("");
+  const { activeRepository } = useWorkspace();
   const [entries, setEntries] = useState<Array<Record<string, any>>>([]);
-  const [selectedEntryId, setSelectedEntryId] = useState("");
-  const [searchText, setSearchText] = useState("");
+  const [selectedEntryId, setSelectedEntryId] = useState('');
+  const [searchText, setSearchText] = useState('');
   const [loading, setLoading] = useState(false);
-
-  const selectedEntry = entries.find((entry) => entry.id === selectedEntryId) ?? null;
-
-  const filteredEntries = useMemo(() => {
-    if (!searchText.trim()) {
-      return entries;
-    }
-    const query = searchText.toLowerCase();
-    return entries.filter((entry) => {
-      return [entry.memory_type, entry.content, entry.session_id, entry.repository_id].some((value) =>
-        String(value ?? "").toLowerCase().includes(query),
-      );
-    });
-  }, [entries, searchText]);
 
   async function loadMemory() {
     setLoading(true);
     try {
-      const res = await getConversationMemory(repositoryId || undefined, sessionId || undefined, 100);
+      const res = await getConversationMemory(activeRepository?.id || undefined, undefined, 100);
       setEntries(res.entries || []);
+      if (res.entries?.[0]) setSelectedEntryId(res.entries[0].id);
     } catch (err) {
       console.error(err);
       setEntries([]);
@@ -38,105 +29,143 @@ export default function MemoryViewerPage() {
     }
   }
 
+  useEffect(() => {
+    void loadMemory();
+  }, [activeRepository?.id]);
+
+  const selectedEntry = entries.find((entry) => entry.id === selectedEntryId) ?? entries[0] ?? null;
+
+  const filteredEntries = useMemo(() => {
+    if (!searchText.trim()) return entries;
+    const query = searchText.toLowerCase();
+    return entries.filter((entry) =>
+      [entry.memory_type, entry.content, entry.session_id, entry.repository_id].some((value) =>
+        String(value ?? '').toLowerCase().includes(query),
+      ),
+    );
+  }, [entries, searchText]);
+
   return (
-    <div>
-      <h1 className="text-2xl font-semibold mb-4">Memory Viewer</h1>
-      <div className="mb-4 grid grid-cols-3 gap-2">
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <label className="block text-sm font-medium mb-1">Repository ID (optional)</label>
-          <input
-            value={repositoryId}
-            onChange={(e) => setRepositoryId(e.target.value)}
-            placeholder="Repository ID"
-            className="border p-2 rounded w-full"
-          />
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600/20 text-blue-400 border border-blue-500/30 text-sm">
+              🧠
+            </span>
+            <h1 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+              Conversation & Long-Term Memory
+            </h1>
+          </div>
+          <p className="mt-1 text-xs text-white/60 sm:text-sm">
+            Inspect episodic and semantic session memories stored across AI pair-programming interactions.
+          </p>
         </div>
-        <div>
-          <label className="block text-sm font-medium mb-1">Session ID (optional)</label>
-          <input
-            value={sessionId}
-            onChange={(e) => setSessionId(e.target.value)}
-            placeholder="Session ID"
-            className="border p-2 rounded w-full"
-          />
-        </div>
-        <div className="flex items-end">
-          <button onClick={loadMemory} disabled={loading} className="btn-primary w-full">
-            {loading ? "Loading…" : "Load Memory"}
-          </button>
-        </div>
+        <Button variant="secondary" size="sm" onClick={loadMemory} disabled={loading} className="h-9">
+          {loading ? 'Refreshing…' : '🔄 Refresh Memory'}
+        </Button>
       </div>
 
-      <div className="mb-4">
-        <input
-          value={searchText}
-          onChange={(e) => setSearchText(e.target.value)}
-          placeholder="Search memory content, repository ID, session ID, or type"
-          className="border p-2 rounded w-full"
-        />
-      </div>
+      {/* Search Input */}
+      <Input
+        value={searchText}
+        onChange={(e) => setSearchText(e.target.value)}
+        placeholder="Filter memory entries by concept, query, session, or memory type…"
+        className="h-10 text-xs"
+      />
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="bg-white p-4 rounded">
-          <h2 className="font-medium mb-3">Conversation Memory ({filteredEntries.length} entries)</h2>
-          {filteredEntries.length === 0 ? (
-            <p className="text-muted-foreground">No memory entries found.</p>
-          ) : (
-            <div className="space-y-3 max-h-[34rem] overflow-auto">
-              {filteredEntries.map((entry: any) => (
-                <button
-                  key={entry.id}
-                  onClick={() => setSelectedEntryId(entry.id)}
-                  className="w-full text-left border-l-4 border-blue-500 pl-3 py-2 rounded hover:bg-slate-50"
-                >
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <span className="inline-block bg-blue-100 text-blue-800 text-xs px-2 py-1 rounded">
-                        {entry.memory_type}
-                      </span>
-                      {entry.session_id && (
-                        <span className="text-xs text-gray-600 ml-2">Session: {entry.session_id}</span>
-                      )}
-                    </div>
-                    <span className="text-xs text-gray-500">{entry.created_at}</span>
-                  </div>
-                  <div className="text-sm mt-2 whitespace-pre-wrap text-gray-700 max-w-2xl">
-                    {entry.content.substring(0, 180)}
-                    {entry.content.length > 180 ? "..." : ""}
-                  </div>
-                </button>
-              ))}
+      {/* 2-Column Inspector Grid */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[380px_1fr]">
+        {/* Left: Memory List */}
+        <Card className="border-white/10 bg-[#0c1324]/80">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-sm font-bold">Memory Index</CardTitle>
+              <Badge variant="secondary" className="text-[10px]">
+                {filteredEntries.length} Items
+              </Badge>
             </div>
-          )}
-        </div>
+            <CardDescription className="text-xs">Select a memory block to inspect payload</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {filteredEntries.length === 0 ? (
+              <div className="py-12 text-center text-xs text-white/40">
+                {loading ? 'Retrieving memories…' : 'No memory records found.'}
+              </div>
+            ) : (
+              <div className="max-h-[500px] space-y-2 overflow-y-auto pr-1">
+                {filteredEntries.map((item) => {
+                  const isSelected = selectedEntry?.id === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => setSelectedEntryId(item.id)}
+                      className={`w-full rounded-xl border p-3 text-left transition-all cursor-pointer ${
+                        isSelected
+                          ? 'border-blue-500/60 bg-blue-600/15 text-white ring-1 ring-blue-500/30'
+                          : 'border-white/5 bg-white/[0.02] text-white/80 hover:border-white/15 hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold text-xs text-blue-300 font-mono">
+                          {item.memory_type || 'episodic'}
+                        </span>
+                        <span className="text-[10px] text-white/40">
+                          {item.created_at ? new Date(item.created_at).toLocaleTimeString() : 'Active'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-white/70 line-clamp-2 leading-relaxed">
+                        {item.content || JSON.stringify(item)}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
-        <div className="bg-white p-4 rounded lg:col-span-2">
-          <h2 className="font-medium mb-3">Memory Details</h2>
-          {selectedEntry ? (
-            <div className="space-y-3 text-sm">
-              <div className="grid grid-cols-2 gap-3">
-                <div><span className="font-medium">Type:</span> {selectedEntry.memory_type}</div>
-                <div><span className="font-medium">Created:</span> {selectedEntry.created_at}</div>
-                <div><span className="font-medium">Repository:</span> {selectedEntry.repository_id ?? "-"}</div>
-                <div><span className="font-medium">Session:</span> {selectedEntry.session_id ?? "-"}</div>
+        {/* Right: Selected Memory Payload */}
+        <Card className="border-white/10 bg-[#0c1324]/80">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-sm font-bold">Memory Payload & Context</CardTitle>
+            <CardDescription className="text-xs">
+              {selectedEntry ? `ID: ${selectedEntry.id}` : 'Select a memory from the left'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {selectedEntry ? (
+              <div className="space-y-4 text-xs">
+                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-white/40 uppercase text-[10px]">Memory Type:</span>
+                    <Badge variant="purple" className="text-[10px]">{selectedEntry.memory_type}</Badge>
+                  </div>
+                  <div>
+                    <span className="text-white/40 uppercase text-[10px]">Session ID:</span>{' '}
+                    <span className="font-mono text-white/70 ml-1">{selectedEntry.session_id || 'Global'}</span>
+                  </div>
+                  <div>
+                    <span className="text-white/40 uppercase text-[10px]">Repository ID:</span>{' '}
+                    <span className="font-mono text-white/70 ml-1">{selectedEntry.repository_id || 'All'}</span>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-[10px] uppercase font-bold text-white/50 mb-1.5">Raw Content / Context:</div>
+                  <pre className="max-h-72 overflow-y-auto rounded-xl border border-white/10 bg-black/40 p-3.5 text-xs font-mono leading-relaxed text-blue-200 whitespace-pre-wrap">
+                    {selectedEntry.content || JSON.stringify(selectedEntry, null, 2)}
+                  </pre>
+                </div>
               </div>
-              <div>
-                <span className="font-medium">Content</span>
-                <pre className="mt-2 whitespace-pre-wrap rounded bg-slate-50 p-4 max-h-[28rem] overflow-auto">
-                  {selectedEntry.content}
-                </pre>
+            ) : (
+              <div className="py-16 text-center text-xs text-white/40">
+                Select a memory block on the left to inspect its detailed vector payload.
               </div>
-              <div>
-                <span className="font-medium">Metadata</span>
-                <pre className="mt-2 rounded bg-slate-50 p-4 overflow-auto text-xs">
-                  {JSON.stringify(selectedEntry.metadata_json ?? {}, null, 2)}
-                </pre>
-              </div>
-            </div>
-          ) : (
-            <p className="text-muted-foreground">Select a memory entry to inspect its full content and metadata.</p>
-          )}
-        </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
     </div>
   );

@@ -1,25 +1,247 @@
-import type { FileSummary, ProjectSummary, Repository } from './types';
+import type { DeployFix, Deployment, DeployVerify, FileContent, FileFixResult, FileSummary, ProjectSummary, Repository } from './types';
+import { clearTokens, getAccessToken, getApiKey, getRefreshToken, saveTokens } from './auth';
 
-const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL ?? 'http://localhost:8000';
+const backendUrl = typeof window !== 'undefined' ? '' : (process.env.NEXT_PUBLIC_BACKEND_URL ?? 'http://localhost:8000');
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export { backendUrl };
+
+async function rawRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getAccessToken();
+  const apiKey = getApiKey();
   const response = await fetch(`${backendUrl}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(!token && apiKey ? { 'X-API-Key': apiKey } : {}),
       ...(init?.headers ?? {}),
     },
     cache: 'no-store',
   });
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith('/api/auth/')) {
+      const refreshed = await tryRefresh();
+      if (refreshed) return rawRequest<T>(path, init);
+    }
     const detail = await response.text();
     throw new Error(detail || response.statusText);
   }
   return response.json() as Promise<T>;
 }
 
+let refreshing: Promise<boolean> | null = null;
+
+async function tryRefresh(): Promise<boolean> {
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) return false;
+  if (refreshing) return refreshing;
+  refreshing = (async () => {
+    try {
+      const response = await fetch(`${backendUrl}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      if (!response.ok) {
+        clearTokens();
+        return false;
+      }
+      const data = (await response.json()) as { access_token: string; refresh_token: string; user: { id: string; username: string; role: string } };
+      saveTokens(data.access_token, data.refresh_token, data.user);
+      return true;
+    } catch {
+      clearTokens();
+      return false;
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  return rawRequest<T>(path, init);
+}
+
+export async function loginRequest(username: string, password: string) {
+  return request<{ access_token: string; refresh_token: string; user: { id: string; username: string; role: string } }>(`/api/auth/login`, {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export async function registerRequest(username: string, password: string) {
+  return request<{ access_token: string; refresh_token: string; user: { id: string; username: string; role: string } }>(`/api/auth/register`, {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export async function fetchMe() {
+  return request<{ id: string; username: string; role: string }>(`/api/auth/me`);
+}
+
+export async function logoutRequest() {
+  clearTokens();
+}
+
+// ── Passkey & Windows Biometrics API ────────────────────────────────────────
+
+export interface PasskeyStatus {
+  has_owner: boolean;
+  has_passkeys: boolean;
+  has_master_passkey: boolean;
+  owner_username: string;
+  passkeys_count: number;
+}
+
+export interface PasskeyCredential {
+  id: string;
+  credential_id: string;
+  device_name: string;
+  created_at: string | null;
+  last_used_at: string | null;
+}
+
+export async function fetchPasskeyStatus() {
+  return request<PasskeyStatus>('/api/auth/passkey/status');
+}
+
+export async function fetchPasskeyRegisterOptions(deviceName?: string) {
+  return request<{ options: any; session_id: string }>('/api/auth/passkey/register/options', {
+    method: 'POST',
+    body: JSON.stringify({ device_name: deviceName ?? 'Windows Hello / This PC' }),
+  });
+}
+
+export async function verifyPasskeyRegister(sessionId: string, credential: any, deviceName?: string) {
+  return request<{ access_token: string; refresh_token: string; user: { id: string; username: string; role: string } }>('/api/auth/passkey/register/verify', {
+    method: 'POST',
+    body: JSON.stringify({
+      session_id: sessionId,
+      credential,
+      device_name: deviceName ?? 'Windows Hello / This PC',
+    }),
+  });
+}
+
+export async function fetchPasskeyAuthOptions() {
+  return request<{ options: any; session_id: string }>('/api/auth/passkey/authenticate/options', {
+    method: 'POST',
+  });
+}
+
+export async function verifyPasskeyAuth(sessionId: string, credential: any) {
+  return request<{ access_token: string; refresh_token: string; user: { id: string; username: string; role: string } }>('/api/auth/passkey/authenticate/verify', {
+    method: 'POST',
+    body: JSON.stringify({
+      session_id: sessionId,
+      credential,
+    }),
+  });
+}
+
+export async function loginWithMasterPasskey(passkey: string) {
+  return request<{ access_token: string; refresh_token: string; user: { id: string; username: string; role: string } }>('/api/auth/passkey/master-login', {
+    method: 'POST',
+    body: JSON.stringify({ passkey }),
+  });
+}
+
+export async function setMasterPasskey(passkey: string) {
+  return request<{ status: string; message: string }>('/api/auth/passkey/master-set', {
+    method: 'POST',
+    body: JSON.stringify({ passkey }),
+  });
+}
+
+export async function fetchPasskeys() {
+  return request<PasskeyCredential[]>('/api/auth/passkey/credentials');
+}
+
+export async function deletePasskey(credentialId: string) {
+  return request<{ status: string }>(`/api/auth/passkey/credentials/${encodeURIComponent(credentialId)}`, {
+    method: 'DELETE',
+  });
+}
+
+// ── Live In-Webpage Biometrics API ──────────────────────────────────────────
+
+export interface BiometricStatus {
+  has_owner: boolean;
+  has_biometrics: boolean;
+  has_passkeys: boolean;
+  has_master_passkey: boolean;
+  owner_username: string;
+  enrolled_types: string[];
+  biometrics_count: number;
+  passkeys_count: number;
+}
+
+export interface BiometricRecord {
+  id: string;
+  biometric_type: string;
+  label: string;
+  confidence_threshold: number;
+  created_at: string | null;
+  last_used_at: string | null;
+}
+
+export async function fetchBiometricsStatus() {
+  return request<BiometricStatus>('/api/auth/biometrics/status');
+}
+
+export async function enrollBiometric(
+  biometricType: 'fingerprint' | 'face' | 'device',
+  template: string,
+  label: string = 'Owner Biometric',
+  metadata: Record<string, any> = {},
+) {
+  return request<{ access_token: string; refresh_token: string; user: { id: string; username: string; role: string } }>('/api/auth/biometrics/enroll', {
+    method: 'POST',
+    body: JSON.stringify({
+      biometric_type: biometricType,
+      template,
+      label,
+      metadata,
+    }),
+  });
+}
+
+export async function verifyBiometric(
+  biometricType: 'fingerprint' | 'face' | 'device',
+  template: string,
+  metadata: Record<string, any> = {},
+) {
+  return request<{ access_token: string; refresh_token: string; user: { id: string; username: string; role: string } }>('/api/auth/biometrics/verify', {
+    method: 'POST',
+    body: JSON.stringify({
+      biometric_type: biometricType,
+      template,
+      metadata,
+    }),
+  });
+}
+
+export async function fetchBiometricsList() {
+  return request<BiometricRecord[]>('/api/auth/biometrics/list');
+}
+
+export async function deleteBiometric(biometricId: string) {
+  return request<{ status: string }>(`/api/auth/biometrics/${encodeURIComponent(biometricId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function testGitHubToken(token: string) {
+  return request<{ valid: boolean; login?: string }>(`/api/github/test-token`, {
+    method: 'POST',
+    body: JSON.stringify({ token }),
+  });
+}
+
 export async function connectGitHub(accountName: string, token: string) {
-  return request<{ id: string; account_name: string }>(`/api/github/connect`, {
+  return request<{ id: string; account_name: string; user_login?: string }>(`/api/github/connect`, {
     method: 'POST',
     body: JSON.stringify({ account_name: accountName, token }),
   });
@@ -45,16 +267,42 @@ export async function fetchRepositoryFiles(repositoryId: string) {
   return payload.files;
 }
 
-export async function queueScan(repositoryId: string) {
+export async function queueScan(repositoryId: string, token?: string) {
   return request<{ task_id: string; repository_id: string; status: string }>(`/api/repositories/${repositoryId}/scan`, {
     method: 'POST',
+    body: token ? JSON.stringify({ token }) : undefined,
   });
 }
 
-export async function sendChat(repositoryId: string, question: string, sessionId?: string) {
+export async function syncRepository(repositoryId: string, token?: string): Promise<Repository> {
+  return request<Repository>(`/api/repositories/${repositoryId}/sync`, {
+    method: 'POST',
+    body: JSON.stringify(token ? { token } : {}),
+  });
+}
+
+export async function sendChat(
+  arg1: string | { repository_id?: string; message?: string; question?: string; session_id?: string },
+  arg2?: string,
+  arg3?: string,
+) {
+  let repositoryId = '';
+  let question = '';
+  let sessionId: string | null = null;
+
+  if (typeof arg1 === 'object' && arg1 !== null) {
+    repositoryId = arg1.repository_id || '';
+    question = arg1.question || arg1.message || '';
+    sessionId = arg1.session_id ?? null;
+  } else {
+    repositoryId = arg1 || '';
+    question = arg2 || '';
+    sessionId = arg3 ?? null;
+  }
+
   return request<{ session_id: string; answer: string; sources: Array<Record<string, unknown>> }>(`/api/chat`, {
     method: 'POST',
-    body: JSON.stringify({ repository_id: repositoryId, question, session_id: sessionId ?? null }),
+    body: JSON.stringify({ repository_id: repositoryId, question, session_id: sessionId }),
   });
 }
 
@@ -391,4 +639,75 @@ export async function v7GetBrief() {
 
 export async function v6ListExperiences(limit = 50, offset = 0) {
   return request<Array<Record<string, any>>>(`/api/v6/experiences?limit=${limit}&offset=${offset}`);
+}
+
+function encodeRepoPath(path: string): string {
+  return path.split('/').map(encodeURIComponent).join('/');
+}
+
+export async function fetchFileContent(repositoryId: string, path: string) {
+  return request<FileContent>(`/api/repositories/${repositoryId}/file/${encodeRepoPath(path)}`);
+}
+
+export async function suggestFileFix(repositoryId: string, path: string, instruction: string) {
+  return request<FileFixResult>(`/api/repositories/${repositoryId}/file/fix`, {
+    method: 'POST',
+    body: JSON.stringify({ path, instruction }),
+  });
+}
+
+export async function applyFileFix(repositoryId: string, path: string, content: string) {
+  return request<{ path: string; applied: boolean; size: number; rescan_status: string }>(`/api/repositories/${repositoryId}/file/apply`, {
+    method: 'POST',
+    body: JSON.stringify({ path, content }),
+  });
+}
+
+export async function deployRepository(repositoryId: string, port?: number) {
+  return request<Deployment>(`/api/deploys/${repositoryId}`, {
+    method: 'POST',
+    body: JSON.stringify({ port: port ?? null }),
+  });
+}
+
+export async function listDeployments() {
+  return request<Deployment[]>(`/api/deploys`);
+}
+
+export async function stopDeployment(repositoryId: string) {
+  return request<Deployment>(`/api/deploys/${repositoryId}/stop`, { method: 'POST' });
+}
+
+export async function verifyDeployment(repositoryId: string) {
+  return request<DeployVerify>(`/api/deploys/${repositoryId}/verify`, { method: 'POST' });
+}
+
+export async function fixAndRedeploy(repositoryId: string) {
+  return request<DeployFix>(`/api/deploys/${repositoryId}/fix`, { method: 'POST' });
+}
+
+export type AISettings = {
+  has_gemini: boolean;
+  has_openai: boolean;
+  has_groq: boolean;
+  ollama_base_url: string;
+  ai_provider: string;
+  active_engine: string;
+};
+
+export async function fetchAISettings(): Promise<AISettings> {
+  return request<AISettings>(`/api/settings/ai`);
+}
+
+export async function updateAISettings(payload: {
+  gemini_api_key?: string;
+  openai_api_key?: string;
+  groq_api_key?: string;
+  ollama_base_url?: string;
+  ai_provider?: string;
+}): Promise<AISettings> {
+  return request<AISettings>(`/api/settings/ai`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }

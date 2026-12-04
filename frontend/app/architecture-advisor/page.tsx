@@ -75,8 +75,8 @@ export default function ArchitectureAdvisorPage() {
           />
           {Object.keys(files).length > 0 && (
             <div className="flex flex-wrap gap-1">
-              {Object.keys(files).map((name) => (
-                <Badge key={name} className="cursor-pointer" onClick={() => removeFile(name)}>
+              {Object.keys(files).map((name, idx) => (
+                <Badge key={`${name}-${idx}`} className="cursor-pointer" onClick={() => removeFile(name)}>
                   {name} x
                 </Badge>
               ))}

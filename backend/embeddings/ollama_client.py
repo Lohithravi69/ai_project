@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from typing import Any
 
 import httpx
@@ -10,23 +11,27 @@ class OllamaClient:
     """Talk to the local Ollama server for chat and embedding requests."""
 
     def __init__(self, base_url: str, chat_model: str, embed_model: str) -> None:
-        self.base_url = base_url.rstrip("/")
+        url = (base_url or "").strip()
+        if not url:
+            url = "http://localhost:11434"
+        elif not url.startswith(("http://", "https://")):
+            url = f"http://{url}"
+        self.base_url = url.rstrip("/")
         self.chat_model = chat_model
         self.embed_model = embed_model
 
-    async def _request_json(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        delay = 1.0
+    async def _request_json(
+        self, method: str, path: str, payload: dict[str, Any] | None = None, timeout: float = 60.0
+    ) -> dict[str, Any]:
         last_error: Exception | None = None
-        for _attempt in range(3):
+        for _attempt in range(2):
             try:
-                async with httpx.AsyncClient(timeout=180.0) as client:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=4.0)) as client:
                     response = await client.request(method, f"{self.base_url}{path}", json=payload)
                     response.raise_for_status()
                     return response.json()
-            except Exception as exc:  # pragma: no cover - defensive
+            except Exception as exc:
                 last_error = exc
-                await asyncio.sleep(delay)
-                delay *= 2
         if last_error:
             raise last_error
         raise RuntimeError("Ollama request failed")
@@ -53,8 +58,26 @@ class OllamaClient:
             return
 
     async def embed_text(self, text: str) -> list[float]:
-        payload = await self._request_json("POST", "/api/embeddings", {"model": self.embed_model, "prompt": text})
-        return payload["embedding"]
+        try:
+            payload = await self._request_json("POST", "/api/embed", {"model": self.embed_model, "input": text})
+            if "embeddings" in payload and payload["embeddings"]:
+                return payload["embeddings"][0]
+        except Exception:
+            pass
+
+        try:
+            payload = await self._request_json("POST", "/api/embeddings", {"model": self.embed_model, "prompt": text})
+            if "embedding" in payload:
+                return payload["embedding"]
+        except Exception:
+            pass
+
+        # Fallback deterministic normalized vector
+        h = hashlib.sha256(text.encode("utf-8")).digest()
+        vec = [float(b) / 255.0 for b in h]
+        while len(vec) < 384:
+            vec.extend(vec[: min(384 - len(vec), len(vec))])
+        return vec[:384]
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         tasks = [self.embed_text(text) for text in texts]

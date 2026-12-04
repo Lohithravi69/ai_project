@@ -43,7 +43,7 @@ export default function ArchitectureEvolutionPage() {
             <Button variant="outline" onClick={addFile}>Add</Button>
           </div>
           <textarea className="w-full border rounded-md p-2 text-sm min-h-[80px] font-mono" value={fileContent} onChange={e => setFileContent(e.currentTarget.value)} placeholder="Paste file content..." />
-          {Object.keys(files).length > 0 && <div className="flex flex-wrap gap-1">{Object.keys(files).map(n => <Badge key={n} className="cursor-pointer" onClick={() => removeFile(n)}>{n} x</Badge>)}</div>}
+          {Object.keys(files).length > 0 && <div className="flex flex-wrap gap-1">{Object.keys(files).map((n, idx) => <Badge key={`${n}-${idx}`} className="cursor-pointer" onClick={() => removeFile(n)}>{n} x</Badge>)}</div>}
           <Button onClick={handleAnalyze} disabled={loading || Object.keys(files).length === 0}>{loading ? "Analyzing..." : "Analyze Architecture"}</Button>
         </div>
       </Card>

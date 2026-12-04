@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database.base import Base
@@ -15,12 +15,62 @@ class TimestampMixin:
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
 
 
+class User(Base, TimestampMixin):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), default="developer", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    api_key_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    api_key_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    master_passkey_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    passkeys: Mapped[list[UserPasskey]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    biometrics: Mapped[list[UserBiometric]] = relationship(back_populates="user", cascade="all, delete-orphan")
+
+
+class UserBiometric(Base, TimestampMixin):
+    __tablename__ = "user_biometrics"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    biometric_type: Mapped[str] = mapped_column(String(32), default="fingerprint", nullable=False)  # "fingerprint", "face", "device"
+    template_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    salt: Mapped[str] = mapped_column(String(64), nullable=False)
+    label: Mapped[str] = mapped_column(String(128), default="Owner Biometric", nullable=False)
+    confidence_threshold: Mapped[float] = mapped_column(Float, default=0.85, nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="biometrics")
+
+
+class UserPasskey(Base, TimestampMixin):
+    __tablename__ = "user_passkeys"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    credential_id: Mapped[str] = mapped_column(String(512), unique=True, index=True, nullable=False)
+    public_key: Mapped[str] = mapped_column(Text, nullable=False)
+    sign_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    device_name: Mapped[str] = mapped_column(String(255), default="Windows Hello / Passkey", nullable=False)
+    aaguid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    transports: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="passkeys")
+
+
 class GitHubConnection(Base, TimestampMixin):
     __tablename__ = "github_connections"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     account_name: Mapped[str] = mapped_column(String(255), nullable=False)
     token_masked: Mapped[str] = mapped_column(String(32), nullable=False)
+    token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     user_login: Mapped[str | None] = mapped_column(String(255), nullable=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 

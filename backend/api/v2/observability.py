@@ -22,6 +22,46 @@ except Exception:  # pragma: no cover - optional dependency fallback
 router = APIRouter(prefix="/api/v2", tags=["observability"])
 
 
+def _safe_celery_inspect() -> dict[str, Any] | None:
+    """Safely build a Celery control inspector.
+
+    Returns ``None`` when the broker is not configured or unreachable, so
+    callers can fall back to empty worker/task queues instead of raising a
+    500 error. This keeps observability endpoints functional in local
+    development where Redis/Celery may be absent.
+    """
+
+    if not get_settings().redis_url:
+        logger.warning("celery broker not configured; skipping worker inspection")
+        return None
+    try:
+        inspector = celery_app.control.inspect(timeout=2.0)
+        return inspector
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning(f"celery inspector unavailable: {exc}")
+        return None
+
+
+def _safe_inspect_workers() -> dict[str, Any]:
+    """Return Celery worker info, falling back to empty dicts on failure."""
+
+    empty = {"active": {}, "reserved": {}, "scheduled": {}, "stats": {}, "registered": {}}
+    inspector = _safe_celery_inspect()
+    if inspector is None:
+        return empty
+    try:
+        return {
+            "active": inspector.active() or {},
+            "reserved": inspector.reserved() or {},
+            "scheduled": inspector.scheduled() or {},
+            "stats": inspector.stats() or {},
+            "registered": inspector.registered() or {},
+        }
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning(f"celery worker inspection failed: {exc}")
+        return empty
+
+
 class AgentExecutionOut(BaseModel):
     id: str
     repository_id: str | None = None
@@ -91,14 +131,11 @@ async def agent_observability(session: AsyncSession = Depends(get_session)):
         )
         for row in executions_result.mappings().all()
     ]
-    inspector = celery_app.control.inspect(timeout=2.0)
-    if inspector is None:
-        task_queue = {"active": {}, "reserved": {}, "scheduled": {}}
-        return AgentObservabilityResponse(executions=executions, task_queue=task_queue)
+    workers_info = _safe_inspect_workers()
     task_queue = {
-        "active": inspector.active() or {},
-        "reserved": inspector.reserved() or {},
-        "scheduled": inspector.scheduled() or {},
+        "active": workers_info.get("active", {}),
+        "reserved": workers_info.get("reserved", {}),
+        "scheduled": workers_info.get("scheduled", {}),
     }
     return AgentObservabilityResponse(executions=executions, task_queue=task_queue)
 
@@ -181,11 +218,11 @@ async def system_health(session: AsyncSession = Depends(get_session)):
         logger.warning(f"resource metrics unavailable: {exc}")
         resources = {"cpu_percent": None, "memory_percent": None, "disk_percent": None}
 
-    inspector = celery_app.control.inspect(timeout=2.0)
+    workers_info = _safe_inspect_workers()
     workers = {
-        "active": inspector.active() if inspector else {},
-        "stats": inspector.stats() if inspector else {},
-        "registered": inspector.registered() if inspector else {},
+        "active": workers_info.get("active", {}),
+        "stats": workers_info.get("stats", {}),
+        "registered": workers_info.get("registered", {}),
     }
     status = "ok" if all(dep.status == "ok" for dep in dependencies) else "degraded"
     return SystemHealthResponse(status=status, dependencies=RuntimeGuard.as_dicts(dependencies), workers=workers, resources=resources)

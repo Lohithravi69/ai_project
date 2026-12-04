@@ -66,6 +66,12 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://ai_dev_os:ai_dev_os_password@localhost:5432/ai_dev_os
           REDIS_URL: redis://localhost:6379/0
+          OLLAMA_BASE_URL: ""
+          CHROMA_API_URL: ""
+          JWT_SECRET_KEY: ci-test-secret-key-not-for-production
+          TOKEN_ENCRYPTION_KEY: KRAVPryLRXjbzjBiZj8ThQvRlWbCdedDVopxYXBSdoQ=
+          GITHUB_WEBHOOK_SECRET: ci_webhook_secret
+          OTEL_EXPORTER_OTLP_ENDPOINT: ""
         run: |
           pytest backend/tests/ -v --tb=short
 
@@ -177,6 +183,10 @@ jobs:
           DATABASE_URL: postgresql+asyncpg://ai_dev_os:ai_dev_os_password@localhost:5432/ai_dev_os
           REDIS_URL: redis://localhost:6379/0
           OLLAMA_BASE_URL: http://localhost:11434
+          JWT_SECRET_KEY: ci-test-secret-key-not-for-production
+          TOKEN_ENCRYPTION_KEY: KRAVPryLRXjbzjBiZj8ThQvRlWbCdedDVopxYXBSdoQ=
+          GITHUB_WEBHOOK_SECRET: ci_webhook_secret
+          OTEL_EXPORTER_OTLP_ENDPOINT: ""
         run: |
           pytest backend/tests/test_integration.py -v --tb=short -m integration
         continue-on-error: true

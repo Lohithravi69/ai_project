@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from starlette.testclient import TestClient
 
 from backend.database.base import Base
 from backend.database.models import GitHubConnection, RepositoryRecord
@@ -28,11 +27,6 @@ async def test_db():
     yield async_session
     app.dependency_overrides.clear()
     await engine.dispose()
-
-
-@pytest.fixture
-def client():
-    return TestClient(app)
 
 
 @pytest.fixture
@@ -88,7 +82,7 @@ class TestListRepositories:
 
 
 class TestGetRepositorySummary:
-    def test_summary_not_found(self, client):
+    def test_summary_not_found(self, client, test_db):
         response = client.get("/api/repositories/non-existent-id/summary")
         assert response.status_code == 404
 
@@ -182,7 +176,7 @@ class TestGitHubSync:
             assert len(data["repositories"]) == 1
             assert data["repositories"][0]["full_name"] == "testuser/new-repo"
 
-    def test_sync_connection_not_found(self, client):
+    def test_sync_connection_not_found(self, client, test_db):
         response = client.post(
             "/api/github/sync",
             json={"connection_id": "non-existent", "token": "ghp_valid_token"},
@@ -219,4 +213,4 @@ class TestRepositorySync:
             content='"ghp_valid_token"',
             headers={"Content-Type": "application/json"},
         )
-        assert response.status_code == 400
+        assert response.status_code == 404

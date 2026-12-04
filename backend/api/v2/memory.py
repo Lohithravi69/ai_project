@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from typing import List
-
+import json
+from typing import Any, List
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.database.models import ConversationMemory
 from backend.database.session import get_session
 
 
@@ -21,12 +22,12 @@ class MemoryRequest(BaseModel):
 
 class MemoryEntry(BaseModel):
     id: str
-    session_id: str | None
-    repository_id: str | None
-    memory_type: str
-    content: str
+    session_id: str | None = None
+    repository_id: str | None = None
+    memory_type: str = "conversation"
+    content: str = ""
     embedding_id: str | None = None
-    metadata_json: dict = {}
+    metadata_json: dict[str, Any] = {}
     created_at: str | None = None
 
 
@@ -35,40 +36,44 @@ class MemoryResponse(BaseModel):
     total: int
 
 
+@router.get("/memory/conversation", response_model=MemoryResponse)
 @router.post("/memory/conversation", response_model=MemoryResponse)
-async def get_conversation_memory(payload: MemoryRequest, session: AsyncSession = Depends(get_session)):
+async def get_conversation_memory(
+    payload: MemoryRequest | None = None,
+    session: AsyncSession = Depends(get_session),
+):
     """Fetch conversation memory (long-term) for a repository or session."""
+    sess_id = payload.session_id if payload else None
+    lim = payload.limit if payload else 100
     try:
-        query = text(
-            "SELECT id, session_id, repository_id, memory_type, content, embedding_id, metadata_json, created_at "
-            "FROM conversation_memory "
-            "WHERE (:repo_id IS NULL OR repository_id = :repo_id) "
-            "  AND (:session_id IS NULL OR session_id = :session_id) "
-            "ORDER BY created_at DESC LIMIT :lim"
-        )
-        result = await session.execute(
-            query,
-            {
-                "repo_id": payload.repository_id,
-                "session_id": payload.session_id,
-                "lim": payload.limit,
-            },
-        )
-        rows = result.mappings().all()
-        entries = [
-            MemoryEntry(
-                id=row["id"],
-                session_id=row["session_id"],
-                repository_id=row["repository_id"],
-                memory_type=row["memory_type"],
-                content=row["content"],
-                embedding_id=row["embedding_id"],
-                metadata_json=row.get("metadata_json", {}),
-                created_at=str(row.get("created_at")) if row.get("created_at") else None,
+        stmt = select(ConversationMemory).order_by(ConversationMemory.created_at.desc()).limit(lim)
+        if sess_id:
+            stmt = stmt.where(ConversationMemory.session_id == sess_id)
+
+        result = await session.execute(stmt)
+        memories = result.scalars().all()
+
+        entries = []
+        for mem in memories:
+            meta = mem.metadata_json
+            if isinstance(meta, str):
+                try:
+                    meta = json.loads(meta)
+                except Exception:
+                    meta = {}
+            entries.append(
+                MemoryEntry(
+                    id=mem.memory_id,
+                    session_id=mem.session_id,
+                    repository_id=(meta.get("repository_id") if isinstance(meta, dict) else None),
+                    memory_type=mem.memory_type or "conversation",
+                    content=mem.content or "",
+                    embedding_id=mem.embedding_ref,
+                    metadata_json=meta if isinstance(meta, dict) else {},
+                    created_at=mem.created_at.isoformat() if mem.created_at else None,
+                )
             )
-            for row in rows
-        ]
+
+        return MemoryResponse(entries=entries, total=len(entries))
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    return MemoryResponse(entries=entries, total=len(entries))

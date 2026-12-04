@@ -48,6 +48,12 @@ class RepositoryService:
         repository.scan_status = "synced"
         await self.session.commit()
         await self.session.refresh(repository)
+
+        # Trigger full AST scan and code index synchronization
+        from backend.services.scanner_service import ScannerService
+        scanner = ScannerService(self.session)
+        await scanner.scan_repository(repository.id)
+        await self.session.refresh(repository)
         return repository
 
     async def ensure_repository_exists(self, full_name: str, clone_url: str, connection_id: str, github_id: int, default_branch: str) -> RepositoryRecord:

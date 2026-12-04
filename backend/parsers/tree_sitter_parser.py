@@ -16,18 +16,25 @@ except Exception:  # pragma: no cover - optional runtime dependency support
 
 
 FUNCTION_PATTERNS = {
-    "python": re.compile(r"^\s*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE),
-    "javascript": re.compile(r"^\s*function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE),
-    "typescript": re.compile(r"^\s*function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE),
-    "tsx": re.compile(r"^\s*function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE),
-    "java": re.compile(r"^\s*(?:public|private|protected)?\s*(?:static\s+)?[A-Za-z0-9_<>\[\]]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE),
+    "python": re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE),
+    "javascript": re.compile(r"(?:function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(|(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s*=>)", re.MULTILINE),
+    "typescript": re.compile(r"(?:function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(|(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s*=>)", re.MULTILINE),
+    "tsx": re.compile(r"(?:function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(|(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s*=>)", re.MULTILINE),
+    "java": re.compile(r"(?:(?:public|private|protected|static|final|synchronized|abstract)\s+)+[A-Za-z0-9_<>\[\]]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE),
+    "go": re.compile(r"^\s*func\s+(?:\([^\)]+\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE),
+    "rust": re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE),
+    "cpp": re.compile(r"^[A-Za-z0-9_<>:\*&]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE),
+    "c": re.compile(r"^[A-Za-z0-9_<>:\*&]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE),
 }
 CLASS_PATTERNS = {
     "python": re.compile(r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)\s*[:\(]", re.MULTILINE),
-    "javascript": re.compile(r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{", re.MULTILINE),
-    "typescript": re.compile(r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{", re.MULTILINE),
-    "tsx": re.compile(r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{", re.MULTILINE),
-    "java": re.compile(r"^\s*(?:public|private|protected)?\s*class\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE),
+    "javascript": re.compile(r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)\s*", re.MULTILINE),
+    "typescript": re.compile(r"^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\s*", re.MULTILINE),
+    "tsx": re.compile(r"^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\s*", re.MULTILINE),
+    "java": re.compile(r"(?:(?:public|private|protected|static|final|abstract)\s+)*class\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE),
+    "rust": re.compile(r"^\s*(?:pub\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE),
+    "cpp": re.compile(r"^\s*(?:class|struct)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE),
+    "c": re.compile(r"^\s*struct\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE),
 }
 IMPORT_PATTERNS = {
     "python": re.compile(r"^\s*(?:from\s+([A-Za-z0-9_\.]+)\s+import|import\s+([A-Za-z0-9_\.]+))", re.MULTILINE),
@@ -97,7 +104,13 @@ class TreeSitterParser:
     def _extract_matches(content: str, pattern: re.Pattern[str] | None) -> list[str]:
         if not pattern:
             return []
-        return [match.group(1) for match in pattern.finditer(content) if match.group(1)]
+        matches: list[str] = []
+        for match in pattern.finditer(content):
+            for g in match.groups():
+                if g and g.strip():
+                    matches.append(g.strip())
+                    break
+        return matches
 
     @staticmethod
     def _extract_imports(content: str, pattern: re.Pattern[str] | None) -> list[str]:

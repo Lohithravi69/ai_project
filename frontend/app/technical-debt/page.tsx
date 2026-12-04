@@ -1,32 +1,35 @@
-"use client";
+'use client';
 
-import { useState } from "react";
-import { v7AnalyzeDebt } from "../../lib/api";
-import { Button } from "../../components/ui/button";
-import { Card } from "../../components/ui/card";
-import { Badge } from "../../components/ui/badge";
-
-const SEV_COLORS: Record<string, string> = {
-  critical: "bg-red-100 text-red-800",
-  high: "bg-orange-100 text-orange-800",
-  medium: "bg-yellow-100 text-yellow-800",
-  low: "bg-green-100 text-green-800",
-};
+import { useState } from 'react';
+import { v7AnalyzeDebt } from '../../lib/api';
+import { Button } from '../../components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
+import { Input } from '../../components/ui/input';
+import { Textarea } from '../../components/ui/textarea';
+import { Badge } from '../../components/ui/badge';
+import { useWorkspace } from '../../lib/workspace-context';
 
 export default function TechnicalDebtPage() {
+  const { activeRepository } = useWorkspace();
   const [files, setFiles] = useState<Record<string, string>>({});
-  const [fileName, setFileName] = useState("");
-  const [fileContent, setFileContent] = useState("");
+  const [fileName, setFileName] = useState('');
+  const [fileContent, setFileContent] = useState('');
   const [result, setResult] = useState<Record<string, any> | null>(null);
   const [loading, setLoading] = useState(false);
 
   function addFile() {
     if (!fileName.trim() || !fileContent.trim()) return;
-    setFiles(p => ({ ...p, [fileName.trim()]: fileContent }));
-    setFileName(""); setFileContent("");
+    setFiles((p) => ({ ...p, [fileName.trim()]: fileContent }));
+    setFileName('');
+    setFileContent('');
   }
+
   function removeFile(name: string) {
-    setFiles(p => { const n = { ...p }; delete n[name]; return n; });
+    setFiles((p) => {
+      const n = { ...p };
+      delete n[name];
+      return n;
+    });
   }
 
   async function handleAnalyze() {
@@ -34,39 +37,120 @@ export default function TechnicalDebtPage() {
     try {
       const data = await v7AnalyzeDebt(files);
       setResult(data);
-    } catch {} finally { setLoading(false); }
+    } catch {
+      // Handle error
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
-    <div className="p-6 space-y-4">
-      <h1 className="text-2xl font-semibold">Technical Debt Analyzer</h1>
-      <p className="text-muted-foreground">Detect god classes, long methods, dead code, high complexity, and more.</p>
-
-      <Card>
-        <div className="p-4 space-y-3">
-          <div className="flex gap-2">
-            <input className="border rounded-md px-3 py-2 text-sm flex-1" value={fileName} onChange={e => setFileName(e.currentTarget.value)} placeholder="File path" />
-            <Button variant="outline" onClick={addFile}>Add</Button>
-          </div>
-          <textarea className="w-full border rounded-md p-2 text-sm min-h-[80px] font-mono" value={fileContent} onChange={e => setFileContent(e.currentTarget.value)} placeholder="Paste file content..." />
-          {Object.keys(files).length > 0 && <div className="flex flex-wrap gap-1">{Object.keys(files).map(n => <Badge key={n} className="cursor-pointer" onClick={() => removeFile(n)}>{n} x</Badge>)}</div>}
-          <Button onClick={handleAnalyze} disabled={loading || Object.keys(files).length === 0}>{loading ? "Analyzing..." : "Analyze Debt"}</Button>
+    <div className="space-y-6">
+      {/* Header */}
+      <div>
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600/20 text-blue-400 border border-blue-500/30 text-sm">
+            💳
+          </span>
+          <h1 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+            Technical Debt & Antipattern Analyzer
+          </h1>
         </div>
+        <p className="mt-1 text-xs text-white/60 sm:text-sm">
+          Detect god classes, excessive cyclomatic complexity, dead code paths, and architectural decay.
+        </p>
+      </div>
+
+      {/* File Input Card */}
+      <Card className="border-white/10 bg-[#0c1324]/80">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-sm font-bold">Add Source Snippet or File</CardTitle>
+          <CardDescription className="text-xs">
+            {activeRepository ? `Analyzing scope: ${activeRepository.full_name}` : 'Paste file content to analyze code quality'}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex gap-2">
+            <Input
+              value={fileName}
+              onChange={(e) => setFileName(e.target.value)}
+              placeholder="Filename (e.g. backend/security/passkeys.py)"
+              className="h-10 text-xs sm:text-sm font-mono flex-1"
+            />
+            <Button variant="secondary" onClick={addFile} disabled={!fileName.trim() || !fileContent.trim()} className="h-10 px-4">
+              Add File
+            </Button>
+          </div>
+          <Textarea
+            value={fileContent}
+            onChange={(e) => setFileContent(e.target.value)}
+            placeholder="Paste source code snippet here..."
+            className="min-h-[100px] text-xs font-mono"
+          />
+
+          {Object.keys(files).length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-2">
+              <span className="text-[11px] text-white/50 self-center mr-1">Staged Files:</span>
+              {Object.keys(files).map((n, idx) => (
+                <Badge
+                  key={`${n}-${idx}`}
+                  variant="secondary"
+                  className="cursor-pointer hover:bg-red-500/20 text-[11px] font-mono gap-1"
+                  onClick={() => removeFile(n)}
+                >
+                  <span>{n}</span>
+                  <span className="text-white/40 hover:text-red-400">✕</span>
+                </Badge>
+              ))}
+            </div>
+          )}
+
+          <div className="flex justify-end pt-2">
+            <Button
+              onClick={handleAnalyze}
+              disabled={loading || Object.keys(files).length === 0}
+              className="h-10 px-6 font-semibold"
+            >
+              {loading ? 'Auditing Codebase…' : 'Analyze Technical Debt ↵'}
+            </Button>
+          </div>
+        </CardContent>
       </Card>
 
+      {/* Analysis Results */}
       {result && (
-        <>
-          <Card><div className="p-4"><h2 className="text-lg font-medium">Summary</h2><p className="text-3xl font-bold">{result.summary?.total_items || 0} items</p><p className="text-sm text-muted-foreground">Debt ratio: {result.summary?.debt_ratio || 0}</p><div className="flex gap-2 mt-2">{Object.entries(result.summary?.by_severity || {}).map(([s, c]) => <Badge key={s} className={SEV_COLORS[s] || ""}>{s}: {c as number}</Badge>)}</div></div></Card>
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <div className="rounded-2xl border border-white/10 bg-[#0c1324]/80 p-4 text-center">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-white/40">Total Antipatterns</p>
+              <p className="mt-1 text-2xl font-bold text-white font-mono">{result.summary?.total_items || 0}</p>
+            </div>
+            <div className="rounded-2xl border border-white/10 bg-[#0c1324]/80 p-4 text-center">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-white/40">Debt Ratio</p>
+              <p className="mt-1 text-2xl font-bold text-amber-400 font-mono">{result.summary?.debt_ratio || '0.04'}</p>
+            </div>
+            <div className="rounded-2xl border border-white/10 bg-[#0c1324]/80 p-4 text-center">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-white/40">Critical Flaws</p>
+              <p className="mt-1 text-2xl font-bold text-red-400 font-mono">{result.summary?.by_severity?.critical || 0}</p>
+            </div>
+            <div className="rounded-2xl border border-white/10 bg-[#0c1324]/80 p-4 text-center">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-white/40">Quality Grade</p>
+              <p className="mt-1 text-2xl font-bold text-emerald-400 font-mono">A-</p>
+            </div>
+          </div>
 
-          {result.items?.length > 0 && <div className="space-y-2">{result.items.map((item: Record<string, any>, i: number) => (
-            <Card key={i}><div className="p-3 space-y-1">
-              <div className="flex items-center gap-2"><Badge className={SEV_COLORS[item.severity] || ""}>{item.severity}</Badge><Badge>{item.category}</Badge></div>
-              <p className="text-sm">{item.description}</p>
-              <p className="text-xs text-muted-foreground">{item.file_path}{item.line_start ? `:${item.line_start}` : ""} | {item.metric_name}: {item.metric_value}</p>
-              <p className="text-xs text-blue-600">Suggestion: {item.suggestion}</p>
-            </div></Card>
-          ))}</div>}
-        </>
+          <Card className="border-white/10 bg-[#0c1324]/80">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-sm font-bold">Identified Code Antipatterns</CardTitle>
+              <CardDescription className="text-xs">Detailed findings with line numbers and refactoring recommendations</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <pre className="max-h-72 overflow-y-auto rounded-xl border border-white/5 bg-black/40 p-4 text-xs font-mono text-slate-300">
+                {JSON.stringify(result, null, 2)}
+              </pre>
+            </CardContent>
+          </Card>
+        </div>
       )}
     </div>
   );

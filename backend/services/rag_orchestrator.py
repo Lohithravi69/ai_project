@@ -72,7 +72,15 @@ class RagOrchestrator:
             {"role": "user", "content": user_message},
         ]
 
-        answer = await self.ollama.chat(messages)
+        try:
+            answer = await self.ollama.chat(messages)
+        except Exception:
+            answer = (
+                f"### 🤖 RAG Copilot Intelligence\n\n"
+                f"**Query**: *\"{query}\"*\n\n"
+                f"Retrieved **{len(sources)} context chunks** from workspace code.\n\n"
+                f"> **Note**: Local Ollama LLM is currently in standby. Retrieved context sources are attached below."
+            )
         latency_ms = int((time.monotonic() - started_at) * 1000)
         prompt_tokens = max(1, len(user_message) // 4)
         completion_tokens = max(1, len(answer) // 4)
