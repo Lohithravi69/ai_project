@@ -22,6 +22,12 @@ from backend.database.models import (
     ArchitectureRecommendationRecord,
 )
 from backend.database.session import get_session
+from backend.security.deps import (
+    CurrentUser,
+    authorize_repository,
+    authorize_task,
+    is_admin,
+)
 from backend.models.schemas import (
     AgentRunRequest,
     AgentRunResponse,
@@ -70,7 +76,13 @@ _report_generator = ReportGenerator()
 
 
 @router.post("/tasks", response_model=AutonomousTaskRead)
-async def create_task(payload: AutonomousTaskCreate, session: AsyncSession = Depends(get_session)):
+async def create_task(
+    payload: AutonomousTaskCreate,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    if payload.repository_id:
+        await authorize_repository(session, payload.repository_id, current_user)
     task_id = _engine.create_task(
         objective=payload.objective,
         mode=payload.mode,
@@ -79,6 +91,7 @@ async def create_task(payload: AutonomousTaskCreate, session: AsyncSession = Dep
     )
     record = AutonomousTaskRecord(
         id=task_id,
+        owner_id=current_user.id,
         objective=payload.objective,
         status="pending",
         mode=payload.mode,
@@ -95,11 +108,14 @@ async def create_task(payload: AutonomousTaskCreate, session: AsyncSession = Dep
 
 @router.get("/tasks", response_model=AutonomousTaskList)
 async def list_tasks(
+    current_user: CurrentUser,
     status: str | None = Query(None),
     limit: int = Query(default=50, ge=1, le=200),
     session: AsyncSession = Depends(get_session),
 ):
     query = select(AutonomousTaskRecord).order_by(AutonomousTaskRecord.created_at.desc()).limit(limit)
+    if not is_admin(current_user):
+        query = query.where(AutonomousTaskRecord.owner_id == current_user.id)
     if status:
         query = query.where(AutonomousTaskRecord.status == status)
     result = await session.execute(query)
@@ -111,11 +127,12 @@ async def list_tasks(
 
 
 @router.get("/tasks/{task_id}", response_model=AutonomousTaskRead)
-async def get_task(task_id: str, session: AsyncSession = Depends(get_session)):
-    result = await session.execute(select(AutonomousTaskRecord).where(AutonomousTaskRecord.id == task_id))
-    record = result.scalar_one_or_none()
-    if not record:
-        raise HTTPException(status_code=404, detail="Task not found")
+async def get_task(
+    task_id: str,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    record = await authorize_task(session, task_id, current_user)
     task = _engine.get_task(task_id)
     if task:
         record.progress_json = {"steps": task.get("progress", [])}
@@ -124,7 +141,13 @@ async def get_task(task_id: str, session: AsyncSession = Depends(get_session)):
 
 
 @router.post("/tasks/{task_id}/action")
-async def task_action(task_id: str, payload: AutonomousTaskAction):
+async def task_action(
+    task_id: str,
+    payload: AutonomousTaskAction,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    await authorize_task(session, task_id, current_user)
     if payload.action == "cancel":
         ok = _engine.cancel_task(task_id)
     elif payload.action == "pause":
@@ -147,11 +170,12 @@ async def task_action(task_id: str, payload: AutonomousTaskAction):
 
 
 @router.post("/tasks/{task_id}/execute", response_model=AgentRunResponse)
-async def execute_task(task_id: str, session: AsyncSession = Depends(get_session)):
-    result = await session.execute(select(AutonomousTaskRecord).where(AutonomousTaskRecord.id == task_id))
-    record = result.scalar_one_or_none()
-    if not record:
-        raise HTTPException(status_code=404, detail="Task not found")
+async def execute_task(
+    task_id: str,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    record = await authorize_task(session, task_id, current_user)
     if record.status not in ("pending", "paused"):
         raise HTTPException(status_code=400, detail=f"Task is {record.status}, not pending/paused")
 
@@ -166,7 +190,7 @@ async def execute_task(task_id: str, session: AsyncSession = Depends(get_session
         mode=record.mode,
     )
     try:
-        response = await orchestrator.run_full_pipeline(run_request)
+        response = await orchestrator.run_full_pipeline(run_request, owner_id=current_user.id)
         _engine.complete_task(task_id, result_summary=response.result_summary)
         record.status = "completed"
         record.result_summary = response.result_summary
@@ -206,7 +230,7 @@ async def execute_task(task_id: str, session: AsyncSession = Depends(get_session
 
 
 @router.post("/analyze/failures", response_model=list[FailureAnalysisSchema])
-async def analyze_failures(errors: list[str]):
+async def analyze_failures(errors: list[str], current_user: CurrentUser):
     analyses = _failure_analyzer.analyze_batch(errors)
     return [FailureAnalysisSchema(
         category=a.category.value,
@@ -218,7 +242,12 @@ async def analyze_failures(errors: list[str]):
 
 
 @router.get("/tasks/{task_id}/analyses", response_model=list[FailureAnalysisSchema])
-async def get_task_analyses(task_id: str, session: AsyncSession = Depends(get_session)):
+async def get_task_analyses(
+    task_id: str,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    await authorize_task(session, task_id, current_user)
     result = await session.execute(
         select(FailureAnalysisRecord).where(FailureAnalysisRecord.task_id == task_id)
     )
@@ -236,7 +265,7 @@ async def get_task_analyses(task_id: str, session: AsyncSession = Depends(get_se
 
 
 @router.post("/analyze/architecture", response_model=list[ArchitectureRecommendationSchema])
-async def analyze_architecture(files: dict[str, str]):
+async def analyze_architecture(files: dict[str, str], current_user: CurrentUser):
     all_recs: list[ArchitectureRecommendationSchema] = []
     for file_path, content in files.items():
         recs = _architecture_advisor.analyze_code_quality(file_path, content)
@@ -258,11 +287,12 @@ async def analyze_architecture(files: dict[str, str]):
 
 
 @router.post("/tasks/{task_id}/report", response_model=EngineeringReportSchema)
-async def generate_report(task_id: str, session: AsyncSession = Depends(get_session)):
-    result = await session.execute(select(AutonomousTaskRecord).where(AutonomousTaskRecord.id == task_id))
-    record = result.scalar_one_or_none()
-    if not record:
-        raise HTTPException(status_code=404, detail="Task not found")
+async def generate_report(
+    task_id: str,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    record = await authorize_task(session, task_id, current_user)
 
     progress_result = await session.execute(
         select(TaskProgressRecord).where(TaskProgressRecord.task_id == task_id)
@@ -329,12 +359,15 @@ async def generate_report(task_id: str, session: AsyncSession = Depends(get_sess
 
 @router.get("/reports", response_model=list[EngineeringReportSchema])
 async def list_reports(
+    current_user: CurrentUser,
     limit: int = Query(default=20, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
 ):
-    result = await session.execute(
-        select(ExecutionReportRecord).order_by(ExecutionReportRecord.created_at.desc()).limit(limit)
-    )
+    query = select(ExecutionReportRecord).order_by(ExecutionReportRecord.created_at.desc()).limit(limit)
+    if not is_admin(current_user):
+        owned_tasks = select(AutonomousTaskRecord.id).where(AutonomousTaskRecord.owner_id == current_user.id)
+        query = query.where(ExecutionReportRecord.task_id.in_(owned_tasks))
+    result = await session.execute(query)
     records = list(result.scalars().all())
     return [EngineeringReportSchema(
         title=r.title,
@@ -350,7 +383,7 @@ async def list_reports(
 
 
 @router.post("/agents/score")
-async def score_agent(payload: AgentScoringRequest):
+async def score_agent(payload: AgentScoringRequest, current_user: CurrentUser):
     from backend.learning.evaluator import SelfEvaluator
 
     evaluator = SelfEvaluator()
@@ -367,7 +400,7 @@ async def score_agent(payload: AgentScoringRequest):
 
 
 @router.get("/patterns", response_model=list[dict[str, Any]])
-async def list_patterns(category: str | None = Query(None)):
+async def list_patterns(current_user: CurrentUser, category: str | None = Query(None)):
     from backend.learning.pattern_store import PatternStore
 
     store = PatternStore()
@@ -376,7 +409,7 @@ async def list_patterns(category: str | None = Query(None)):
 
 
 @router.get("/patterns/search", response_model=list[dict[str, Any]])
-async def search_patterns(q: str = Query(min_length=1)):
+async def search_patterns(current_user: CurrentUser, q: str = Query(min_length=1)):
     from backend.learning.pattern_store import PatternStore
 
     store = PatternStore()
@@ -386,6 +419,7 @@ async def search_patterns(q: str = Query(min_length=1)):
 
 @router.get("/experiences", response_model=list[dict[str, Any]])
 async def list_experiences(
+    current_user: CurrentUser,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
@@ -396,7 +430,7 @@ async def list_experiences(
 
 
 @router.get("/experiences/search", response_model=list[dict[str, Any]])
-async def search_experiences(q: str = Query(min_length=1)):
+async def search_experiences(current_user: CurrentUser, q: str = Query(min_length=1)):
     from backend.learning.experience_store import ExperienceStore
 
     store = ExperienceStore()

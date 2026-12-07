@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.session import get_session
+from backend.security.deps import CurrentUser, authorize_repository
 
 
 router = APIRouter(prefix="/api/v2")
@@ -40,7 +41,12 @@ class GraphResponse(BaseModel):
 
 
 @router.post("/repository/graph", response_model=GraphResponse)
-async def get_repository_graph(payload: GraphRequest, session: AsyncSession = Depends(get_session)):
+async def get_repository_graph(
+    payload: GraphRequest,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    await authorize_repository(session, payload.repository_id, current_user)
     try:
         nodes_q = text(
             "SELECT node_id, node_type, name, canonical_path, metadata_json FROM project_graph_nodes WHERE repository_id = :rid LIMIT :limit"

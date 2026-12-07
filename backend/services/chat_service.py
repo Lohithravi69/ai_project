@@ -12,6 +12,7 @@ from backend.config import get_settings
 from backend.database.models import ChatMessage, ChatSession, FileRecord, RepositoryRecord
 from backend.embeddings.chroma_service import ChromaService
 from backend.embeddings.ollama_client import OllamaClient
+from backend.security.prompt_guard import UNTRUSTED_DATA_SYSTEM_RULE, wrap_untrusted_content
 from backend.services.file_workspace import resolve_repository_root
 from backend.services.memory_service import MemoryService
 from backend.services.retriever import Retriever
@@ -28,7 +29,7 @@ class ChatService:
             settings.ollama_chat_model or "qwen2.5-coder:1.5b",
             settings.ollama_embed_model or "nomic-embed-text:latest",
         )
-        memory = MemoryService(settings.redis_url)
+        memory = MemoryService(settings)
         self.retriever = Retriever(chroma, ollama, memory)
         self.universal_llm = UniversalLLMClient()
 
@@ -104,16 +105,31 @@ class ChatService:
                         pass
 
             source_text = (
-                "\n".join([f"- File `{s.get('path', 'unknown')}`: {str(s.get('content', ''))[:400]}" for s in sources])
+                "\n".join(
+                    [
+                        wrap_untrusted_content(
+                            str(s.get("path", "unknown")),
+                            str(s.get("content", "")),
+                            max_chars=400,
+                        )
+                        for s in sources
+                    ]
+                )
                 if sources
                 else f"Files in repository: {', '.join(repo_files_list[:10])}"
             )
+            readme_block = (
+                wrap_untrusted_content("README", readme_text, max_chars=800)
+                if readme_text
+                else "Standard repository files"
+            )
             system_prompt = (
+                f"{UNTRUSTED_DATA_SYSTEM_RULE}\n"
                 f"You are the expert Autonomous AI Coding Agent and Pair Programmer for repository '{repository.full_name}'.\n"
                 f"Project Overview & Summary: {repository.summary or 'Active workspace repository'}\n"
                 f"Project Languages: {repository.language_summary}\n"
                 f"Files in Repository: {', '.join(repo_files_list[:15])}\n"
-                f"README Context:\n{readme_text[:800] if readme_text else 'Standard repository files'}\n\n"
+                f"README Context:\n{readme_block}\n\n"
                 f"Relevant File Snippets:\n{source_text}\n\n"
                 f"Analyze the codebase deeply, answer questions about its architecture, algorithms, and features accurately, and provide complete working code replacements."
             )
@@ -122,10 +138,14 @@ class ChatService:
                 {"role": "user", "content": question},
             ]
         else:
-            res_all = await self.session.execute(select(RepositoryRecord))
+            stmt = select(RepositoryRecord)
+            if user_id:
+                stmt = stmt.where(RepositoryRecord.owner_id == user_id)
+            res_all = await self.session.execute(stmt)
             all_repos = res_all.scalars().all()
             repo_list_md = "\n".join([f"- `{r.full_name}` ({r.scan_status}): {r.summary[:100]}" for r in all_repos[:8]])
             system_prompt = (
+                f"{UNTRUSTED_DATA_SYSTEM_RULE}\n"
                 f"You are the Global Workspace AI Copilot and Pair Programmer managing {len(all_repos)} repositories and system services.\n"
                 f"Connected Repositories:\n{repo_list_md}\n\n"
                 f"Provide cross-project intelligence, code assistance, and guidance."

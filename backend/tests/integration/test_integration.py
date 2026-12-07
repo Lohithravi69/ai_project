@@ -140,8 +140,8 @@ class TestAPI:
                 "/api/v2/search/semantic",
                 json={"query": "test query", "repository_id": "nonexistent", "top_k": 5},
             )
-            # Should handle gracefully
-            assert response.status_code in [200, 400]
+            # Unauthorized/nonexistent repository IDs are rejected with 404 (or 200/400)
+            assert response.status_code in [200, 400, 404]
     
     def test_analyze_repository_endpoint(self, client, tmp_path):
         """Test repository analysis endpoint against a small temp directory."""
@@ -167,8 +167,8 @@ class TestAPI:
             "/api/v2/repository/graph",
             json={"repository_id": "test-repo", "limit": 100},
         )
-        # May fail due to missing repo, but endpoint should be callable
-        assert response.status_code in [200, 400]
+        # Missing/unowned repository IDs are rejected with 404 (or 200/400)
+        assert response.status_code in [200, 400, 404]
     
     def test_memory_conversation_endpoint(self, client):
         """Test memory conversation endpoint."""

@@ -7,6 +7,8 @@ from typing import Any, List, Dict
 import httpx
 
 from backend.config import get_settings
+from backend.security.prompt_guard import UNTRUSTED_DATA_SYSTEM_RULE
+from backend.security.redaction import redact_secrets
 
 
 class UniversalLLMClient:
@@ -20,15 +22,26 @@ class UniversalLLMClient:
         messages: List[Dict[str, str]],
         repository_context: str | None = None,
         file_snippets: List[Dict[str, Any]] | None = None,
+        allow_fallback: bool = True,
     ) -> str:
         """Route through active AI providers in priority order."""
+        sanitized_messages: List[Dict[str, str]] = []
         user_prompt = ""
-        system_prompt = "You are an expert AI software architect and coding assistant."
+        system_prompt = f"{UNTRUSTED_DATA_SYSTEM_RULE}\nYou are an expert AI software architect and coding assistant."
+        has_system = False
         for m in messages:
-            if m["role"] == "system":
-                system_prompt = m["content"]
-            elif m["role"] == "user":
-                user_prompt = m["content"]
+            role = m.get("role", "user")
+            content = redact_secrets(m.get("content", ""))
+            if role == "system":
+                has_system = True
+                if UNTRUSTED_DATA_SYSTEM_RULE not in content:
+                    content = f"{UNTRUSTED_DATA_SYSTEM_RULE}\n{content}"
+                system_prompt = content
+            elif role == "user":
+                user_prompt = content
+            sanitized_messages.append({"role": role, "content": content})
+        if not has_system:
+            sanitized_messages.insert(0, {"role": "system", "content": system_prompt})
 
         # 1. Check Google Gemini API
         gemini_key = self.settings.gemini_api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
@@ -44,7 +57,7 @@ class UniversalLLMClient:
         groq_key = self.settings.groq_api_key or os.getenv("GROQ_API_KEY")
         if groq_key:
             try:
-                res = await self._call_groq(groq_key, messages)
+                res = await self._call_groq(groq_key, sanitized_messages)
                 if res:
                     return res
             except Exception:
@@ -54,7 +67,7 @@ class UniversalLLMClient:
         openai_key = self.settings.openai_api_key or os.getenv("OPENAI_API_KEY")
         if openai_key:
             try:
-                res = await self._call_openai(openai_key, messages)
+                res = await self._call_openai(openai_key, sanitized_messages)
                 if res:
                     return res
             except Exception:
@@ -63,13 +76,15 @@ class UniversalLLMClient:
         # 4. Check Local Ollama Daemon
         ollama_url = self.settings.ollama_base_url or "http://localhost:11434"
         try:
-            res = await self._call_ollama(ollama_url, messages)
+            res = await self._call_ollama(ollama_url, sanitized_messages)
             if res:
                 return res
         except Exception:
             pass
 
-        # 5. Deep Dynamic Analytical Reasoning Engine
+        # 5. Deep Dynamic Analytical Reasoning Engine (only when fallback is explicitly allowed)
+        if not allow_fallback:
+            raise RuntimeError("No configured LLM provider responded (check OLLAMA_BASE_URL or API keys).")
         return self._generate_deep_reasoning(user_prompt, repository_context, file_snippets)
 
     async def _call_gemini(self, api_key: str, system_prompt: str, user_prompt: str) -> str | None:

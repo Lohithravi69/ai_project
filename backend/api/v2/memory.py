@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.models import ConversationMemory
 from backend.database.session import get_session
+from backend.security.deps import CurrentUser, authorize_repository, scoped_repository_ids
 
 
 router = APIRouter(prefix="/api/v2")
@@ -39,10 +40,15 @@ class MemoryResponse(BaseModel):
 @router.get("/memory/conversation", response_model=MemoryResponse)
 @router.post("/memory/conversation", response_model=MemoryResponse)
 async def get_conversation_memory(
+    current_user: CurrentUser,
     payload: MemoryRequest | None = None,
     session: AsyncSession = Depends(get_session),
 ):
-    """Fetch conversation memory (long-term) for a repository or session."""
+    """Fetch conversation memory (long-term) scoped by repository ownership."""
+    repo_id = payload.repository_id if payload else None
+    if repo_id:
+        await authorize_repository(session, repo_id, current_user)
+    allowed = await scoped_repository_ids(session, current_user)
     sess_id = payload.session_id if payload else None
     lim = payload.limit if payload else 100
     try:
@@ -61,11 +67,16 @@ async def get_conversation_memory(
                     meta = json.loads(meta)
                 except Exception:
                     meta = {}
+            entry_repo = meta.get("repository_id") if isinstance(meta, dict) else None
+            if repo_id and entry_repo != repo_id:
+                continue
+            if allowed is not None and entry_repo not in allowed:
+                continue
             entries.append(
                 MemoryEntry(
                     id=mem.memory_id,
                     session_id=mem.session_id,
-                    repository_id=(meta.get("repository_id") if isinstance(meta, dict) else None),
+                    repository_id=entry_repo,
                     memory_type=mem.memory_type or "conversation",
                     content=mem.content or "",
                     embedding_id=mem.embedding_ref,

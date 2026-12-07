@@ -67,7 +67,7 @@ def detect_language(file_path: Path) -> str:
     return LANGUAGE_BY_EXTENSION.get(file_path.suffix.lower(), "unknown")
 
 
-def safe_read_text(file_path: Path, max_bytes: int) -> str:
+def safe_read_text(file_path: Path, max_bytes: int = 1_000_000) -> str:
     data = file_path.read_bytes()
     if len(data) > max_bytes:
         return ""

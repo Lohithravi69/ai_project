@@ -2,16 +2,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api.router import _ollama_client
+from backend.api.router import _chroma_service, _ollama_client
+from backend.config import get_settings
 from backend.database.session import get_session
-from backend.embeddings.chroma_service import ChromaService
+from backend.security.deps import CurrentUser, authorize_repository
 from backend.services.memory_service import MemoryService
-from backend.services.retriever import Retriever
 from backend.services.rag_orchestrator import RagOrchestrator
-
+from backend.services.retriever import Retriever
 
 router = APIRouter(prefix="/api/v2")
 
@@ -30,10 +29,19 @@ class RagResponse(BaseModel):
 
 
 @router.post("/chat/rag", response_model=RagResponse)
-async def chat_rag(payload: RagRequest, session: AsyncSession = Depends(get_session)):
+async def chat_rag(
+    payload: RagRequest,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    if payload.repository_id:
+        await authorize_repository(session, payload.repository_id, current_user)
+    elif current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="repository_id is required for non-admin RAG queries")
+
     ollama = _ollama_client()
-    chroma = ChromaService("./vector_store/chroma")
-    memory = MemoryService()
+    chroma = _chroma_service()
+    memory = MemoryService(get_settings())
     retriever = Retriever(chroma, ollama, memory)
     orchestrator = RagOrchestrator(ollama, retriever, memory)
 

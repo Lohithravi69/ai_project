@@ -1,19 +1,28 @@
+networks:
+  ai_dev_internal:
+    driver: bridge
+    internal: true
+  ai_dev_edge:
+    driver: bridge
+
 services:
   postgres:
     image: postgres:16-alpine
     container_name: ai-dev-os-postgres
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ai_dev_internal
     environment:
-      POSTGRES_DB: ai_dev_os
-      POSTGRES_USER: ai_dev_os
-      POSTGRES_PASSWORD: ai_dev_os_password
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: ${POSTGRES_DB:-ai_dev_os}
+      POSTGRES_USER: ${POSTGRES_USER:-ai_dev_os}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ai_dev_os_password}
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infrastructure/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ai_dev_os"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ai_dev_os}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -22,10 +31,15 @@ services:
     image: redis:7-alpine
     container_name: ai-dev-os-redis
     restart: unless-stopped
-    ports:
-      - "6379:6379"
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ai_dev_internal
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-ai_dev_os_redis_password}"]
+    volumes:
+      - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"${REDIS_PASSWORD:-ai_dev_os_redis_password}\" ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -34,8 +48,10 @@ services:
     image: ghcr.io/chroma-core/chroma:latest
     container_name: ai-dev-os-chroma
     restart: unless-stopped
-    ports:
-      - "8001:8000"
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ai_dev_internal
     environment:
       IS_PERSISTENT: "true"
       PERSIST_DIRECTORY: /chroma/data
@@ -55,8 +71,11 @@ services:
     image: ollama/ollama:latest
     container_name: ai-dev-os-ollama
     restart: unless-stopped
-    ports:
-      - "11434:11434"
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ai_dev_internal
+      - ai_dev_edge
     volumes:
       - ollama_data:/root/.ollama
       - ./models:/models
@@ -70,6 +89,11 @@ services:
     image: ollama/ollama:latest
     container_name: ai-dev-os-model-bootstrap
     restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ai_dev_internal
+      - ai_dev_edge
     environment:
       OLLAMA_HOST: http://ollama:11434
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-qwen2.5-coder:latest}
@@ -93,15 +117,23 @@ services:
       dockerfile: docker/backend.Dockerfile
     container_name: ai-dev-os-backend
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ai_dev_internal
+      - ai_dev_edge
+    mem_limit: 2g
+    cpus: "2.0"
     env_file:
       - backend/.env.example
     environment:
-      DATABASE_URL: postgresql+asyncpg://ai_dev_os:ai_dev_os_password@postgres:5432/ai_dev_os
-      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ai_dev_os}:${POSTGRES_PASSWORD:-ai_dev_os_password}@postgres:5432/${POSTGRES_DB:-ai_dev_os}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-ai_dev_os_redis_password}@redis:6379/0
       OLLAMA_BASE_URL: http://ollama:11434
       CHROMA_API_URL: http://chroma:8000
       CHROMA_PERSIST_DIRECTORY: /app/vector_store/chroma
       REPOSITORIES_ROOT: /app/repositories
+      SECRETS_DIR: /app/data/.keys
     depends_on:
       postgres:
         condition: service_healthy
@@ -112,12 +144,13 @@ services:
       model-bootstrap:
         condition: service_completed_successfully
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./repositories:/app/repositories
       - ./vector_store:/app/vector_store
       - ./logs:/app/logs
       - ./models:/app/models
+      - ./data/.keys:/app/data/.keys
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
       interval: 10s
@@ -130,15 +163,22 @@ services:
       dockerfile: docker/backend.Dockerfile
     container_name: ai-dev-os-celery
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ai_dev_internal
+    mem_limit: 2g
+    cpus: "2.0"
     env_file:
       - backend/.env.example
     environment:
-      DATABASE_URL: postgresql+asyncpg://ai_dev_os:ai_dev_os_password@postgres:5432/ai_dev_os
-      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ai_dev_os}:${POSTGRES_PASSWORD:-ai_dev_os_password}@postgres:5432/${POSTGRES_DB:-ai_dev_os}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-ai_dev_os_redis_password}@redis:6379/0
       OLLAMA_BASE_URL: http://ollama:11434
       CHROMA_API_URL: http://chroma:8000
       CHROMA_PERSIST_DIRECTORY: /app/vector_store/chroma
       REPOSITORIES_ROOT: /app/repositories
+      SECRETS_DIR: /app/data/.keys
     command: celery -A backend.execution.celery_app:celery_app worker --loglevel=info
     depends_on:
       postgres:
@@ -156,6 +196,7 @@ services:
       - ./vector_store:/app/vector_store
       - ./logs:/app/logs
       - ./models:/app/models
+      - ./data/.keys:/app/data/.keys
 
   celery-beat:
     build:
@@ -163,15 +204,22 @@ services:
       dockerfile: docker/backend.Dockerfile
     container_name: ai-dev-os-celery-beat
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ai_dev_internal
+    mem_limit: 512m
+    cpus: "0.5"
     env_file:
       - backend/.env.example
     environment:
-      DATABASE_URL: postgresql+asyncpg://ai_dev_os:ai_dev_os_password@postgres:5432/ai_dev_os
-      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ai_dev_os}:${POSTGRES_PASSWORD:-ai_dev_os_password}@postgres:5432/${POSTGRES_DB:-ai_dev_os}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-ai_dev_os_redis_password}@redis:6379/0
       OLLAMA_BASE_URL: http://ollama:11434
       CHROMA_API_URL: http://chroma:8000
       CHROMA_PERSIST_DIRECTORY: /app/vector_store/chroma
       REPOSITORIES_ROOT: /app/repositories
+      SECRETS_DIR: /app/data/.keys
     command: celery -A backend.execution.celery_app:celery_app beat --loglevel=info
     depends_on:
       postgres:
@@ -183,6 +231,7 @@ services:
     volumes:
       - ./vector_store:/app/vector_store
       - ./logs:/app/logs
+      - ./data/.keys:/app/data/.keys
 
   frontend:
     build:
@@ -190,13 +239,17 @@ services:
       dockerfile: docker/frontend.Dockerfile
     container_name: ai-dev-os-frontend
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ai_dev_edge
     environment:
       NEXT_PUBLIC_BACKEND_URL: http://localhost:8000
     depends_on:
       backend:
         condition: service_healthy
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     healthcheck:
       test:
         [

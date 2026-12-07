@@ -56,7 +56,7 @@ export function saveApiKey(apiKey: string) {
 
 export function getApiKey(): string | null {
   if (!hasWindow) return null;
-  return localStorage.getItem(API_KEY) ?? process.env.NEXT_PUBLIC_API_KEY ?? null;
+  return localStorage.getItem(API_KEY);
 }
 
 export function clearApiKey() {

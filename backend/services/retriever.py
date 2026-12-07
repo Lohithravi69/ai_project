@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, List, Dict
+from typing import Any, Dict, List
 
 from backend.embeddings.chroma_service import ChromaService
 from backend.embeddings.ollama_client import OllamaClient
@@ -27,10 +27,29 @@ class Retriever:
         self.ollama = ollama
         self.memory = memory
 
-    async def retrieve(self, query: str, repository_id: str | None = None, top_k: int = 8, chunk_type: str | None = None) -> List[Dict[str, Any]]:
+    async def retrieve(
+        self,
+        query: str,
+        repository_id: str | None = None,
+        top_k: int = 8,
+        chunk_type: str | None = None,
+        allowed_repository_ids: list[str] | None = None,
+    ) -> List[Dict[str, Any]]:
+        if allowed_repository_ids is not None:
+            if not allowed_repository_ids:
+                return []
+            if repository_id and repository_id not in allowed_repository_ids:
+                return []
+
         try:
             query_emb = await self.ollama.embed_text(query)
-            chroma_hits = self.chroma.search(query_embedding=query_emb, repository_id=repository_id or "", top_k=top_k * 2, chunk_type=chunk_type)
+            chroma_hits = self.chroma.search(
+                query_embedding=query_emb,
+                repository_id=repository_id or None,
+                top_k=top_k * 2,
+                chunk_type=chunk_type,
+                allowed_repository_ids=allowed_repository_ids,
+            )
         except Exception:
             chroma_hits = []
 
@@ -45,7 +64,7 @@ class Retriever:
         seen = set()
         merged: List[Dict[str, Any]] = []
         for hit in reranked:
-            hid = hit.get("id") or hit.get("content")[:64]
+            hid = hit.get("id") or (hit.get("content") or "")[:64]
             if hid in seen:
                 continue
             seen.add(hid)

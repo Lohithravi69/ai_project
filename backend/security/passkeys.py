@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
-import secrets
 import time
 from threading import Lock
 from typing import Any
@@ -27,6 +27,8 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
+from backend.config import get_settings
+
 logger = logging.getLogger(__name__)
 
 RP_ID = os.getenv("WEBAUTHN_RP_ID", "localhost")
@@ -42,19 +44,47 @@ EXPECTED_ORIGINS = [
 
 
 class ChallengeStore:
-    """Thread-safe in-memory challenge store with automatic expiration (TTL)."""
+    """Thread-safe challenge store with optional Redis persistence and TTL expiration."""
 
     def __init__(self, ttl_seconds: int = 300) -> None:
         self.ttl = ttl_seconds
         self._challenges: dict[str, tuple[bytes, float]] = {}
         self._lock = Lock()
 
+    def _redis_client(self):
+        settings = get_settings()
+        if not settings.redis_url or "PYTEST_CURRENT_TEST" in os.environ:
+            return None
+        try:
+            import redis
+
+            client = redis.from_url(settings.redis_url, socket_connect_timeout=1, socket_timeout=1)
+            client.ping()
+            return client
+        except Exception:
+            return None
+
     def set(self, key: str, challenge: bytes) -> None:
+        r = self._redis_client()
+        if r is not None:
+            try:
+                r.setex(f"webauthn:challenge:{key}", self.ttl, challenge)
+                return
+            except Exception:
+                pass
         with self._lock:
             self._cleanup_expired()
             self._challenges[key] = (challenge, time.time() + self.ttl)
 
     def get_and_consume(self, key: str) -> bytes | None:
+        r = self._redis_client()
+        if r is not None:
+            try:
+                val = r.getdel(f"webauthn:challenge:{key}")
+                if val is not None:
+                    return bytes(val)
+            except Exception:
+                pass
         with self._lock:
             self._cleanup_expired()
             item = self._challenges.pop(key, None)
@@ -75,6 +105,15 @@ class ChallengeStore:
 challenge_store = ChallengeStore(ttl_seconds=300)
 
 
+def _validate_origin(origin: str | None) -> str:
+    if not origin:
+        return EXPECTED_ORIGINS[0]
+    cleaned = origin.strip().rstrip("/")
+    if cleaned not in EXPECTED_ORIGINS:
+        raise ValueError(f"Untrusted WebAuthn origin: {cleaned}")
+    return cleaned
+
+
 def create_passkey_registration_options(
     user_id: str,
     user_name: str,
@@ -86,9 +125,7 @@ def create_passkey_registration_options(
     if existing_credentials:
         for cred in existing_credentials:
             cred_id_bytes = base64url_to_bytes(cred["credential_id"])
-            exclude_credentials.append(
-                PublicKeyCredentialDescriptor(id=cred_id_bytes)
-            )
+            exclude_credentials.append(PublicKeyCredentialDescriptor(id=cred_id_bytes))
 
     options = generate_registration_options(
         rp_name=RP_NAME,
@@ -98,14 +135,11 @@ def create_passkey_registration_options(
         user_display_name=user_display_name,
         exclude_credentials=exclude_credentials or None,
         authenticator_selection=AuthenticatorSelectionCriteria(
-            user_verification=UserVerificationRequirement.PREFERRED,
+            user_verification=UserVerificationRequirement.REQUIRED,
             resident_key=ResidentKeyRequirement.PREFERRED,
         ),
     )
-
-    options_dict = options_to_json(options)
-    import json
-    return json.loads(options_dict), options.challenge
+    return json.loads(options_to_json(options)), options.challenge
 
 
 def verify_passkey_registration(
@@ -113,18 +147,18 @@ def verify_passkey_registration(
     expected_challenge: bytes,
     origin: str | None = None,
 ) -> Any:
-    """Verify WebAuthn attestation response and extract public key & credential ID."""
+    """Verify WebAuthn attestation response against strict configured origins."""
+    validated_origin = _validate_origin(origin)
     credential = parse_registration_credential_json(credential_json)
-    valid_origins = list(set(EXPECTED_ORIGINS + ([origin] if origin else [])))
+    require_uv = bool(get_settings().webauthn_require_uv)
 
-    verification = verify_registration_response(
+    return verify_registration_response(
         credential=credential,
         expected_challenge=expected_challenge,
         expected_rp_id=RP_ID,
-        expected_origin=valid_origins,
-        require_user_verification=False,
+        expected_origin=[validated_origin],
+        require_user_verification=require_uv,
     )
-    return verification
 
 
 def create_passkey_auth_options(
@@ -135,19 +169,14 @@ def create_passkey_auth_options(
     if credentials:
         for cred in credentials:
             cred_id_bytes = base64url_to_bytes(cred["credential_id"])
-            allow_credentials.append(
-                PublicKeyCredentialDescriptor(id=cred_id_bytes)
-            )
+            allow_credentials.append(PublicKeyCredentialDescriptor(id=cred_id_bytes))
 
     options = generate_authentication_options(
         rp_id=RP_ID,
         allow_credentials=allow_credentials or None,
-        user_verification=UserVerificationRequirement.PREFERRED,
+        user_verification=UserVerificationRequirement.REQUIRED,
     )
-
-    import json
-    options_dict = options_to_json(options)
-    return json.loads(options_dict), options.challenge
+    return json.loads(options_to_json(options)), options.challenge
 
 
 def verify_passkey_auth(
@@ -157,20 +186,20 @@ def verify_passkey_auth(
     credential_current_sign_count: int,
     origin: str | None = None,
 ) -> Any:
-    """Verify WebAuthn assertion signature and validate monotonic counter."""
+    """Verify WebAuthn assertion signature against strict configured origins and counter."""
+    validated_origin = _validate_origin(origin)
     credential = parse_authentication_credential_json(credential_json)
-    valid_origins = list(set(EXPECTED_ORIGINS + ([origin] if origin else [])))
+    require_uv = bool(get_settings().webauthn_require_uv)
 
-    verification = verify_authentication_response(
+    return verify_authentication_response(
         credential=credential,
         expected_challenge=expected_challenge,
         expected_rp_id=RP_ID,
-        expected_origin=valid_origins,
+        expected_origin=[validated_origin],
         credential_public_key=credential_public_key,
         credential_current_sign_count=credential_current_sign_count,
-        require_user_verification=False,
+        require_user_verification=require_uv,
     )
-    return verification
 
 
 def b64url_encode(data: bytes) -> str:

@@ -26,7 +26,7 @@ from backend.services.deployment_service import (
     stop_preview,
     verify_preview,
 )
-from backend.services.file_workspace import FileWorkspaceError, apply_repo_file, read_repo_file
+from backend.security.deps import CurrentUser, authorize_repository, is_admin, scoped_repository_ids
 from backend.utils.repository import repository_folder_name
 
 router = APIRouter(prefix="/api/deploys", tags=["deploy"])
@@ -59,22 +59,37 @@ def _reconcile_state(state: DeployState) -> DeployState:
     return state
 
 
+from backend.services.file_workspace import FileWorkspaceError, apply_repo_file, read_repo_file
+
 @router.get("", response_model=list[DeployResponse])
-async def list_deployments():
-    return [_to_response(_reconcile_state(state)) for state in ACTIVE_DEPLOYMENTS.values()]
+async def list_deployments(current_user: CurrentUser, session: AsyncSession = Depends(get_session)):
+    allowed = await scoped_repository_ids(session, current_user)
+    return [
+        _to_response(_reconcile_state(state))
+        for repo_id, state in ACTIVE_DEPLOYMENTS.items()
+        if allowed is None or repo_id in allowed
+    ]
 
 
 @router.post("/{repository_id}", response_model=DeployResponse)
-async def deploy(repository_id: str, payload: DeployRequest, session: AsyncSession = Depends(get_session)):
-    repository = await session.get(RepositoryRecord, repository_id)
-    if not repository:
-        raise HTTPException(status_code=404, detail="Repository not found")
+async def deploy(
+    repository_id: str,
+    payload: DeployRequest,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    repository = await authorize_repository(session, repository_id, current_user)
     state = await deploy_repository(repository, payload.port)
     return _to_response(state)
 
 
 @router.post("/{repository_id}/stop", response_model=DeployResponse)
-async def stop_deployment(repository_id: str, session: AsyncSession = Depends(get_session)):
+async def stop_deployment(
+    repository_id: str,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    await authorize_repository(session, repository_id, current_user)
     state = ACTIVE_DEPLOYMENTS.get(repository_id)
     if not state:
         state = DeployState(repository_id, "", "unknown", status="stopped", message="No active deployment")
@@ -84,7 +99,12 @@ async def stop_deployment(repository_id: str, session: AsyncSession = Depends(ge
 
 
 @router.post("/{repository_id}/verify", response_model=DeployVerifyResponse)
-async def verify_deployment(repository_id: str, session: AsyncSession = Depends(get_session)):
+async def verify_deployment(
+    repository_id: str,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    await authorize_repository(session, repository_id, current_user)
     state = ACTIVE_DEPLOYMENTS.get(repository_id)
     if not state or not state.url:
         return DeployVerifyResponse(repository_id=repository_id, status="stopped", healthy=False, detail="No active deployment")
@@ -95,10 +115,12 @@ async def verify_deployment(repository_id: str, session: AsyncSession = Depends(
 
 
 @router.post("/{repository_id}/fix", response_model=DeployFixResponse)
-async def fix_and_redeploy(repository_id: str, session: AsyncSession = Depends(get_session)):
-    repository = await session.get(RepositoryRecord, repository_id)
-    if not repository:
-        raise HTTPException(status_code=404, detail="Repository not found")
+async def fix_and_redeploy(
+    repository_id: str,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    repository = await authorize_repository(session, repository_id, current_user)
     settings = get_settings()
     if repository.local_path:
         root = Path(repository.local_path).resolve()
@@ -118,7 +140,7 @@ async def fix_and_redeploy(repository_id: str, session: AsyncSession = Depends(g
     applied: list[dict] = []
 
     for check in checks:
-        if check.status != "ok" or not check.fix_file:
+        if check.status == "ok" or not check.fix_file:
             continue
         fix_path = check.fix_file
         try:

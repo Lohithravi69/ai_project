@@ -38,20 +38,48 @@ def _token(user_id: str, role: str) -> str:
     return create_access_token(user_id, role)
 
 
+def _bootstrap_owner(raw_client) -> tuple[str, dict]:
+    res = raw_client.post(
+        "/api/auth/bootstrap-owner",
+        json={"username": "lohith", "password": "OwnerStrongPassword!99"},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    return data["access_token"], data
+
+
 class TestPasskeyStatus:
-    def test_passkey_status_auto_provisions_owner(self, raw_client, db):
+    def test_passkey_status_does_not_auto_provision_owner(self, raw_client, db):
+        # IMP-02 hardening: GET status endpoints must never silently create admin accounts.
         response = raw_client.get("/api/auth/passkey/status")
         assert response.status_code == 200
         data = response.json()
-        assert data["has_owner"] is True
+        assert data["has_owner"] is False
         assert data["has_passkeys"] is False
-        assert data["owner_username"] == "lohith"
+        assert data["owner_username"] == ""
         assert data["passkeys_count"] == 0
+
+        # After explicit owner bootstrap, status reflects the initialized owner.
+        _bootstrap_owner(raw_client)
+        after = raw_client.get("/api/auth/passkey/status")
+        assert after.status_code == 200
+        after_data = after.json()
+        assert after_data["has_owner"] is True
+        assert after_data["owner_username"] == "lohith"
 
 
 class TestPasskeyOptions:
-    def test_registration_options_generation(self, raw_client, db):
-        response = raw_client.post("/api/auth/passkey/register/options", json={})
+    def test_registration_options_require_auth_and_generate_for_owner(self, raw_client, db):
+        # IMP-02 hardening: unauthenticated passkey registration options are denied.
+        unauth = raw_client.post("/api/auth/passkey/register/options", json={})
+        assert unauth.status_code == 401
+
+        token, _ = _bootstrap_owner(raw_client)
+        response = raw_client.post(
+            "/api/auth/passkey/register/options",
+            json={},
+            headers={"Authorization": f"Bearer {token}"},
+        )
         assert response.status_code == 200
         data = response.json()
         assert "options" in data
@@ -63,6 +91,10 @@ class TestPasskeyOptions:
         assert "challenge" in opts
 
     def test_auth_options_generation(self, raw_client, db):
+        uninit = raw_client.post("/api/auth/passkey/authenticate/options")
+        assert uninit.status_code == 404
+
+        _bootstrap_owner(raw_client)
         response = raw_client.post("/api/auth/passkey/authenticate/options")
         assert response.status_code == 200
         data = response.json()
@@ -75,25 +107,14 @@ class TestPasskeyOptions:
 
 class TestMasterPasskeyAuth:
     def test_master_passkey_login_and_set(self, raw_client, db):
-        # Set master passkey
+        token, auth_boot = _bootstrap_owner(raw_client)
         status_res = raw_client.get("/api/auth/passkey/status")
         assert status_res.status_code == 200
+        assert status_res.json()["has_owner"] is True
 
-        # Login using master-login (fail first with wrong pin)
+        # Wrong pin must return 401
         fail_res = raw_client.post("/api/auth/passkey/master-login", json={"passkey": "wrong_pin_123"})
         assert fail_res.status_code == 401
-
-        # We first authenticate an admin user and set the master passkey
-        async def _setup_user():
-            import asyncio
-            async with db() as session:
-                from sqlalchemy import select
-                u = (await session.execute(select(User))).scalars().first()
-                return u.id
-
-        import asyncio
-        user_id = asyncio.run(_setup_user())
-        token = _token(user_id, "admin")
 
         set_res = raw_client.post(
             "/api/auth/passkey/master-set",
@@ -113,35 +134,49 @@ class TestMasterPasskeyAuth:
 
 class TestSecurityPatches:
     def test_challenge_replay_protection(self, raw_client, db):
-        # Generate registration options
-        reg_res = raw_client.post("/api/auth/passkey/register/options", json={})
+        token, boot_data = _bootstrap_owner(raw_client)
+        reg_res = raw_client.post(
+            "/api/auth/passkey/register/options",
+            json={},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert reg_res.status_code == 200
         session_id = reg_res.json()["session_id"]
+        scoped_key = f"reg:{boot_data['user']['id']}:{session_id}"
 
-        # 1st attempt consumes challenge
-        first_consume = challenge_store.get_and_consume(session_id)
+        first_consume = challenge_store.get_and_consume(scoped_key)
         assert first_consume is not None
 
-        # 2nd attempt with same session_id must fail (anti-replay)
-        second_consume = challenge_store.get_and_consume(session_id)
+        second_consume = challenge_store.get_and_consume(scoped_key)
         assert second_consume is None
 
 
 class TestLiveBiometrics:
-    def test_biometric_enrollment_and_verification(self, raw_client, db):
-        # Status before enrollment
+    def test_biometric_enrollment_requires_auth_and_verifies(self, raw_client, db):
+        # Status before owner bootstrap does not auto-provision
         status_res = raw_client.get("/api/auth/biometrics/status")
         assert status_res.status_code == 200
         assert status_res.json()["has_biometrics"] is False
+        assert status_res.json()["has_owner"] is False
+
+        # Unauthenticated enrollment must be rejected (401)
+        test_template = "[0.12, 0.45, 0.88, -0.23, 0.91, 0.05]"
+        unauth_enroll = raw_client.post(
+            "/api/auth/biometrics/enroll",
+            json={"biometric_type": "face", "template": test_template, "label": "Primary Face Scanner"},
+        )
+        assert unauth_enroll.status_code == 401
+
+        token, _ = _bootstrap_owner(raw_client)
 
         # Attempt verification before enrollment -> 404
-        test_template = "[0.12, 0.45, 0.88, -0.23, 0.91, 0.05]"
         fail_res = raw_client.post(
             "/api/auth/biometrics/verify",
             json={"biometric_type": "face", "template": test_template},
         )
         assert fail_res.status_code == 404
 
-        # Enroll live face biometric
+        # Enroll live face biometric (authenticated)
         enroll_res = raw_client.post(
             "/api/auth/biometrics/enroll",
             json={
@@ -149,6 +184,7 @@ class TestLiveBiometrics:
                 "template": test_template,
                 "label": "Primary Face Scanner",
             },
+            headers={"Authorization": f"Bearer {token}"},
         )
         assert enroll_res.status_code == 200
         auth_data = enroll_res.json()
@@ -170,7 +206,7 @@ class TestLiveBiometrics:
         )
         assert mismatch_res.status_code == 401
 
-        # Test Fingerprint touch biometric
+        # Test Fingerprint touch biometric (authenticated)
         fp_template = "fp_sensor_token_77a9c20f1883b4e"
         fp_enroll = raw_client.post(
             "/api/auth/biometrics/enroll",
@@ -179,6 +215,7 @@ class TestLiveBiometrics:
                 "template": fp_template,
                 "label": "Live Touch Fingerprint",
             },
+            headers={"Authorization": f"Bearer {token}"},
         )
         assert fp_enroll.status_code == 200
 

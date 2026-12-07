@@ -149,7 +149,7 @@ class PlannerAgent(BaseAgent):
             agent_name=self.name,
             ai_reasoning=reasoning,
             input_summary=f"User request: {self.context.user_request[:100]}",
-            output_summary=f"Plan created: {plan_id}, risk={risk}, tools={len(required_tools)}",
+            output_summary=f"Plan created: {plan_record.id}, risk={risk}, tools={len(required_tools)}",
             tool_calls=0,
             duration_ms=duration_ms,
             success=True,

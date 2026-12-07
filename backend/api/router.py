@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 
@@ -8,7 +9,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
-from backend.database.models import FileRecord, GitHubConnection, RepositoryRecord
+from backend.security.deps import (
+    ROLE_ADMIN,
+    CurrentUser,
+    authorize_connection,
+    authorize_repository,
+    is_admin,
+    require_roles,
+    scoped_repository_ids,
+)
+from backend.database.models import FileRecord, GitHubConnection, RepositoryRecord, User
 from backend.database.session import get_session
 from backend.embeddings.chroma_service import ChromaService
 from backend.embeddings.ollama_client import OllamaClient
@@ -67,10 +77,14 @@ async def test_github_token(payload: GitHubTokenTestRequest):
 
 
 @router.post("/github/connect", response_model=GitHubConnectionRead)
-async def connect_github(payload: GitHubConnectionCreate, session: AsyncSession = Depends(get_session)):
+async def connect_github(
+    payload: GitHubConnectionCreate,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
     service = GitHubService(session)
     try:
-        connection = await service.connect_account(payload.account_name, payload.token)
+        connection = await service.connect_account(payload.account_name, payload.token, owner_id=current_user.id)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return GitHubConnectionRead(
@@ -83,12 +97,14 @@ async def connect_github(payload: GitHubConnectionCreate, session: AsyncSession 
 
 
 @router.post("/github/sync", response_model=GitHubSyncResponse)
-async def sync_github_repositories(payload: GitHubSyncRequest, session: AsyncSession = Depends(get_session)):
+async def sync_github_repositories(
+    payload: GitHubSyncRequest,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
     service = GitHubService(session)
-    connection = await session.get(GitHubConnection, payload.connection_id)
-    if not connection:
-        raise HTTPException(status_code=404, detail="GitHub connection not found")
-    repositories = await service.sync_repositories(payload.connection_id, payload.token or None)
+    connection = await authorize_connection(session, payload.connection_id, current_user)
+    repositories = await service.sync_repositories(connection.id, payload.token or None)
     return GitHubSyncResponse(
         repositories=[
             RepositoryRead(
@@ -112,9 +128,11 @@ async def sync_github_repositories(payload: GitHubSyncRequest, session: AsyncSes
 
 
 @router.get("/repositories", response_model=list[RepositoryRead])
-async def list_repositories(session: AsyncSession = Depends(get_session)):
+async def list_repositories(current_user: CurrentUser, session: AsyncSession = Depends(get_session)):
     service = RepositoryService(session)
     repositories = await service.list_repositories()
+    if not is_admin(current_user):
+        repositories = [r for r in repositories if r.owner_id == current_user.id]
     return [
         RepositoryRead(
             id=repository.id,
@@ -142,14 +160,13 @@ class SyncRepositoryPayload(BaseModel):
 @router.post("/repositories/{repository_id}/sync", response_model=RepositoryRead)
 async def sync_repository(
     repository_id: str,
-    payload: SyncRepositoryPayload | None = None,
+    current_user: CurrentUser,
+    payload: SyncRepositoryPayload | str | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ):
     service = RepositoryService(session)
-    repository = await session.get(RepositoryRecord, repository_id)
-    if repository is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
-    token = payload.token if payload else None
+    repository = await authorize_repository(session, repository_id, current_user)
+    token = payload if isinstance(payload, str) else (payload.token if payload else None)
     if not token and repository.connection_id:
         connection = await session.get(GitHubConnection, repository.connection_id)
         if connection is not None:
@@ -183,7 +200,13 @@ async def sync_repository(
 
 
 @router.post("/repositories/{repository_id}/scan", response_model=ScanResponse)
-async def scan_repository(repository_id: str, payload: ScanRequest | None = None, session: AsyncSession = Depends(get_session)):
+async def scan_repository(
+    repository_id: str,
+    current_user: CurrentUser,
+    payload: ScanRequest | None = None,
+    session: AsyncSession = Depends(get_session),
+):
+    await authorize_repository(session, repository_id, current_user)
     token = payload.token if payload else None
     try:
         result = await trigger_scan(session, repository_id, token)
@@ -195,10 +218,12 @@ async def scan_repository(repository_id: str, payload: ScanRequest | None = None
 
 
 @router.get("/repositories/{repository_id}/summary", response_model=ProjectSummaryRead)
-async def get_repository_summary(repository_id: str, session: AsyncSession = Depends(get_session)):
-    repository = await session.get(RepositoryRecord, repository_id)
-    if not repository:
-        raise HTTPException(status_code=404, detail="Repository not found")
+async def get_repository_summary(
+    repository_id: str,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    repository = await authorize_repository(session, repository_id, current_user)
     result = await session.execute(select(FileRecord).where(FileRecord.repository_id == repository_id))
     files = list(result.scalars().all())
     file_count = len(files)
@@ -219,11 +244,13 @@ async def get_repository_summary(repository_id: str, session: AsyncSession = Dep
 
 
 @router.get("/repositories/{repository_id}/files", response_model=RepositoryFilesResponse)
-async def list_repository_files(repository_id: str, session: AsyncSession = Depends(get_session)):
+async def list_repository_files(
+    repository_id: str,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
     from backend.services.file_workspace import resolve_repository_root, _language_for
-    repository = await session.get(RepositoryRecord, repository_id)
-    if not repository:
-        raise HTTPException(status_code=404, detail="Repository not found")
+    repository = await authorize_repository(session, repository_id, current_user)
 
     root = resolve_repository_root(repository)
     result = await session.execute(select(FileRecord).where(FileRecord.repository_id == repository_id).order_by(FileRecord.path.asc()))
@@ -290,26 +317,43 @@ async def list_repository_files(repository_id: str, session: AsyncSession = Depe
 
 
 @router.post("/chat", response_model=ChatResponse)
-async def chat(payload: ChatRequest, session: AsyncSession = Depends(get_session)):
+async def chat(
+    payload: ChatRequest,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    if payload.repository_id:
+        await authorize_repository(session, payload.repository_id, current_user)
     service = ChatService(session)
     try:
-        answer, session_id, sources = await service.send_chat(payload.repository_id, payload.question, payload.session_id)
+        answer, session_id, sources = await service.send_chat(payload.repository_id, payload.question, payload.session_id, user_id=current_user.id)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return ChatResponse(session_id=session_id, answer=answer, sources=sources)
 
 
 @router.post("/retrieval/search", response_model=RetrievalResponse)
-async def retrieval_search(payload: RetrievalRequest):
+async def retrieval_search(
+    payload: RetrievalRequest,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    await authorize_repository(session, payload.repository_id, current_user)
+    allowed_ids = await scoped_repository_ids(session, current_user)
     ollama = _ollama_client()
     chroma = _chroma_service()
     query_embedding = await ollama.embed_text(payload.query)
-    results = chroma.search(query_embedding=query_embedding, repository_id=payload.repository_id, top_k=payload.top_k)
+    results = chroma.search(
+        query_embedding=query_embedding,
+        repository_id=payload.repository_id,
+        top_k=payload.top_k,
+        allowed_repository_ids=allowed_ids,
+    )
     return RetrievalResponse(repository_id=payload.repository_id, query=payload.query, results=results)
 
 
 @router.get("/settings/ai", response_model=AISettingsResponse)
-async def get_ai_settings():
+async def get_ai_settings(_admin: User = Depends(require_roles(ROLE_ADMIN))):
     settings = get_settings()
     return AISettingsResponse(
         has_gemini=bool(settings.gemini_api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")),
@@ -322,7 +366,10 @@ async def get_ai_settings():
 
 
 @router.post("/settings/ai", response_model=AISettingsResponse)
-async def update_ai_settings(payload: AISettingsPayload):
+async def update_ai_settings(
+    payload: AISettingsPayload,
+    _admin: User = Depends(require_roles(ROLE_ADMIN)),
+):
     settings = get_settings()
     if payload.gemini_api_key is not None:
         settings.gemini_api_key = payload.gemini_api_key

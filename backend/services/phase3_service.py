@@ -34,6 +34,8 @@ from backend.models.schemas import (
     ToolInvocationResponse,
     ToolSpecRead,
 )
+from backend.execution.security import PermissionValidator, build_safe_subprocess_env, parse_and_validate_command, resolve_safe_path
+from backend.security.redaction import redact_data, redact_secrets
 from backend.services.repository_service import RepositoryService
 from backend.services.repository_sync_service import RepositorySyncService
 from backend.utils.files import hash_content, iter_text_files, safe_read_text
@@ -281,9 +283,9 @@ class Phase3Service:
             )
 
     async def rollback_checkpoint(self, request: RollbackCommitInput) -> RollbackResponse:
-        response, checkpoint_before_rollback, repository_id, _repository_name = await self._rollback_core(request)
+        response, checkpoint_before_rollback, repository_id, _repository_name, plan_id = await self._rollback_core(request)
         await self._log_invocation(
-            plan_id=checkpoint.plan_id,
+            plan_id=plan_id,
             checkpoint_id=checkpoint_before_rollback,
             repository_id=repository_id,
             tool_name="RollbackCommit",
@@ -296,7 +298,7 @@ class Phase3Service:
         )
         return response
 
-    async def _rollback_core(self, request: RollbackCommitInput) -> tuple[RollbackResponse, str | None, str | None, str | None]:
+    async def _rollback_core(self, request: RollbackCommitInput) -> tuple[RollbackResponse, str | None, str | None, str | None, str | None]:
         checkpoint = await self.session.get(ExecutionCheckpoint, request.checkpoint_id)
         if not checkpoint:
             raise ValueError("Checkpoint not found")
@@ -329,7 +331,7 @@ class Phase3Service:
                     restored_git_sha=restored_git_sha,
                     summary=summary,
                     execution_ms=execution_ms,
-                ), None, repository.id, repository.full_name
+                ), None, repository.id, repository.full_name, checkpoint.plan_id
 
             checkpoint_before_rollback = await self._create_checkpoint(
                 repository,
@@ -352,7 +354,7 @@ class Phase3Service:
                 restored_git_sha=restored_git_sha,
                 summary=summary,
                 execution_ms=execution_ms,
-            ), checkpoint_before_rollback, repository.id, repository.full_name
+            ), checkpoint_before_rollback, repository.id, repository.full_name, checkpoint.plan_id
         except Exception as exc:
             exception_message = str(exc)
             raise
@@ -680,8 +682,7 @@ class Phase3Service:
 
     async def _query_postgres(self, payload: dict[str, Any], *, dry_run: bool, repository: RepositoryRecord | None, plan_id: str | None) -> ToolInvocationResponse:
         sql = payload["sql"].strip()
-        if not re.match(r"^(select|with)\b", sql, flags=re.IGNORECASE):
-            raise ValueError("QueryPostgres only allows read-only SELECT/WITH statements")
+        PermissionValidator().validate_sql_read_only(sql)
         if dry_run:
             return ToolInvocationResponse(
                 tool_name="QueryPostgres",
@@ -692,6 +693,8 @@ class Phase3Service:
                 estimated_impact="read-only database query",
                 risks=[],
             )
+        if self.session.bind and self.session.bind.dialect.name == "postgresql":
+            await self.session.execute(text("SET TRANSACTION READ ONLY"))
         result = await self.session.execute(text(sql), payload.get("parameters", {}))
         rows = [dict(row) for row in result.mappings().all()]
         return ToolInvocationResponse(
@@ -872,8 +875,7 @@ class Phase3Service:
         return repository
 
     def _resolve_repo_path(self, repository: RepositoryRecord, relative_path: str) -> Path:
-        root = Path(repository.local_path)
-        return (root / relative_path).resolve() if relative_path else root.resolve()
+        return resolve_safe_path(repository.local_path, relative_path, allow_root=True)
 
     async def _open_repo(self, repository_path: str) -> Repo:
         return await asyncio.to_thread(Repo, repository_path)
@@ -929,39 +931,21 @@ class Phase3Service:
 
     async def _run_shell_command(self, args: list[str], *, cwd: Path, timeout_seconds: int) -> dict[str, Any]:
         def _runner() -> dict[str, Any]:
-            completed = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, shell=False, timeout=timeout_seconds)
+            completed = subprocess.run(args, cwd=str(cwd), env=build_safe_subprocess_env(), capture_output=True, text=True, shell=False, timeout=timeout_seconds)
             return {
                 "returncode": completed.returncode,
-                "stdout": completed.stdout,
-                "stderr": completed.stderr,
+                "stdout": redact_secrets(completed.stdout),
+                "stderr": redact_secrets(completed.stderr),
             }
 
         return await asyncio.to_thread(_runner)
 
     def _validated_shell_args(self, command: str, *, tests_only: bool) -> list[str]:
-        normalized = " ".join(shlex.split(command, posix=os.name != "nt")).lower()
-        if normalized.startswith("python ") and "-m pytest" not in normalized:
-            raise ValueError("Direct Python execution is not allowed")
-        allowed_prefixes = [
-            "git ",
-            "git",
-            "pytest",
-            "python -m pytest",
-            "uv run pytest",
-            "poetry run pytest",
-            "npm test",
-            "npm run test",
-            "pnpm test",
-            "yarn test",
-            "ruff",
-            "mypy",
-            "black",
-        ]
-        if tests_only:
-            allowed_prefixes = [prefix for prefix in allowed_prefixes if "git" not in prefix]
-        if not any(normalized.startswith(prefix) for prefix in allowed_prefixes):
-            raise ValueError("Command is not allowed by the restricted shell policy")
-        return shlex.split(command, posix=os.name != "nt")
+        allow = ["pytest", "python", "ruff", "mypy", "black", "npm"] if tests_only else None
+        argv = parse_and_validate_command(command, allow_list=allow)
+        if tests_only and Path(argv[0]).name.lower().startswith("git"):
+            raise ValueError("git commands are not allowed in ExecuteTests")
+        return argv
 
 # Compatibility alias for future imports.
 Phase3ToolService = Phase3Service

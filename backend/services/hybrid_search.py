@@ -45,12 +45,24 @@ class HybridSearch:
         self.session = session
         self.retriever = retriever
 
-    async def _load_chunks(self, repository_id: str | None) -> list[dict[str, Any]]:
+    async def _load_chunks(
+        self,
+        repository_id: str | None,
+        allowed_repository_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if allowed_repository_ids is not None:
+            if not allowed_repository_ids:
+                return []
+            if repository_id and repository_id not in allowed_repository_ids:
+                return []
+
         query = select(ChunkRecord.id, ChunkRecord.content, ChunkRecord.metadata_json, FileRecord.path).join(
             FileRecord, FileRecord.id == ChunkRecord.file_id
         )
         if repository_id:
             query = query.where(FileRecord.repository_id == repository_id)
+        elif allowed_repository_ids is not None:
+            query = query.where(FileRecord.repository_id.in_(allowed_repository_ids))
         query = query.order_by(ChunkRecord.chunk_index)
         rows = (await self.session.execute(query)).all()
         return [
@@ -84,8 +96,19 @@ class HybridSearch:
             out.append((chunk["id"], float(scores[i]), meta))
         return out
 
-    async def hybrid_search(self, query: str, repository_id: str | None = None, top_k: int = 8, chunk_type: str | None = None) -> list[dict[str, Any]]:
-        chunks = await self._load_chunks(repository_id)
+    async def hybrid_search(
+        self,
+        query: str,
+        repository_id: str | None = None,
+        top_k: int = 8,
+        chunk_type: str | None = None,
+        allowed_repository_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        chunks = (
+            await self._load_chunks(repository_id, allowed_repository_ids=allowed_repository_ids)
+            if allowed_repository_ids is not None
+            else await self._load_chunks(repository_id)
+        )
         ranked_lists: list[list[tuple[str, float, dict[str, Any]]]] = []
 
         bm25_hits = self._bm25_rank(query, chunks, top_k)
@@ -94,7 +117,13 @@ class HybridSearch:
 
         if self.retriever is not None:
             try:
-                vector_hits = await self.retriever.retrieve(query, repository_id=repository_id, top_k=top_k, chunk_type=chunk_type)
+                vector_hits = await self.retriever.retrieve(
+                    query,
+                    repository_id=repository_id,
+                    top_k=top_k,
+                    chunk_type=chunk_type,
+                    allowed_repository_ids=allowed_repository_ids,
+                )
                 vector_ranked = [
                     (
                         hit.get("id") or hit.get("content", "")[:64],
@@ -116,8 +145,18 @@ class HybridSearch:
             entry["metadata"]["source"] = "hybrid"
         return fused[:top_k]
 
-    async def lexical_search(self, query: str, repository_id: str | None = None, top_k: int = 8) -> list[dict[str, Any]]:
-        chunks = await self._load_chunks(repository_id)
+    async def lexical_search(
+        self,
+        query: str,
+        repository_id: str | None = None,
+        top_k: int = 8,
+        allowed_repository_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        chunks = (
+            await self._load_chunks(repository_id, allowed_repository_ids=allowed_repository_ids)
+            if allowed_repository_ids is not None
+            else await self._load_chunks(repository_id)
+        )
         ranked = self._bm25_rank(query, chunks, top_k)
         results: list[dict[str, Any]] = []
         for chunk_id, score, meta in ranked[:top_k]:

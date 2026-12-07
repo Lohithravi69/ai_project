@@ -14,12 +14,10 @@ COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip install --upgrade pip \
     && pip install -r /app/backend/requirements.txt
 
+COPY alembic.ini /app/alembic.ini
 COPY backend /app/backend
-COPY repositories /app/repositories
-COPY vector_store /app/vector_store
 COPY infrastructure /app/infrastructure
-COPY models /app/models
-COPY logs /app/logs
+RUN mkdir -p /app/repositories /app/vector_store /app/models /app/logs
 
 EXPOSE 8000
 

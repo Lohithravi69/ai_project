@@ -6,6 +6,8 @@ from typing import Any
 
 import httpx
 
+from backend.security.redaction import redact_secrets
+
 
 class OllamaClient:
     """Talk to the local Ollama server for chat and embedding requests."""
@@ -84,5 +86,9 @@ class OllamaClient:
         return list(await asyncio.gather(*tasks))
 
     async def chat(self, messages: list[dict[str, Any]]) -> str:
-        payload = await self._request_json("POST", "/api/chat", {"model": self.chat_model, "messages": messages, "stream": False})
+        safe_messages = [
+            {"role": m.get("role", "user"), "content": redact_secrets(str(m.get("content", "")))}
+            for m in messages
+        ]
+        payload = await self._request_json("POST", "/api/chat", {"model": self.chat_model, "messages": safe_messages, "stream": False})
         return payload["message"]["content"]

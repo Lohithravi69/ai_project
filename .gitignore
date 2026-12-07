@@ -22,3 +22,6 @@ local_dev.db
 repositories/
 scratch/
 *.tsbuildinfo
+backups/
+data/.keys/
+*.bak

@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useEffect } from 'react';
 import { projectGraph, fetchRepositories } from '../../lib/api';
+import type { Repository } from '../../lib/types';
 import { GraphSphere3D } from '../../components/3d/graph-sphere-3d';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Button } from '../../components/ui/button';

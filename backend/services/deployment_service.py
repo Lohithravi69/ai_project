@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import socket
 import subprocess
@@ -12,6 +13,7 @@ import httpx
 
 from backend.config import get_settings
 from backend.database.models import RepositoryRecord
+from backend.execution.security import build_safe_subprocess_env
 from backend.utils.repository import repository_folder_name
 
 
@@ -152,18 +154,19 @@ def run_pre_deploy_checks(root: Path, project_type: str) -> list[DeployCheck]:
 
 
 def _start_command(root: Path, project_type: str, port: int) -> tuple[list[str], dict[str, str]]:
-    env = dict(os.environ)
-    env["PORT"] = str(port)
+    env = build_safe_subprocess_env({"PORT": str(port)})
+    npm_bin = "npm.cmd" if os.name == "nt" else "npm"
+    npx_bin = "npx.cmd" if os.name == "nt" else "npx"
     if project_type == "node":
         import json
 
         data = json.loads((root / "package.json").read_text(encoding="utf-8"))
         scripts = data.get("scripts", {})
         if scripts.get("dev"):
-            return ["npm", "run", "dev", "--", "-p", str(port)], env
+            return [npm_bin, "run", "dev", "--", "-p", str(port)], env
         if scripts.get("start"):
-            return ["npm", "start", "--", "-p", str(port)], env
-        return ["npx", "serve", ".", "-l", str(port)], env
+            return [npm_bin, "start", "--", "-p", str(port)], env
+        return [npx_bin, "serve", ".", "-l", str(port)], env
     if project_type == "django":
         return [sys.executable, "manage.py", "runserver", f"127.0.0.1:{port}"], env
     if project_type == "python":
@@ -218,10 +221,15 @@ async def verify_preview(url: str, timeout: float = 5.0) -> tuple[bool, str]:
 
 async def deploy_repository(repository: RepositoryRecord, port: int | None = None) -> DeployState:
     settings = get_settings()
+    repos_root = Path(settings.repositories_root).resolve()
     if repository.local_path:
         root = Path(repository.local_path).resolve()
+        if not root.is_relative_to(repos_root):
+            state = DeployState(repository.id, repository.full_name, "unknown", status="error", message="Repository path outside configured workspace root")
+            ACTIVE_DEPLOYMENTS[repository.id] = state
+            return state
     else:
-        root = (Path(settings.repositories_root).resolve() / repository_folder_name(repository.full_name)).resolve()
+        root = (repos_root / repository_folder_name(repository.full_name)).resolve()
     if not root.exists():
         state = DeployState(repository.id, repository.full_name, "unknown", status="error", message=f"Repository directory missing: {root}")
         ACTIVE_DEPLOYMENTS[repository.id] = state
@@ -283,4 +291,4 @@ async def deploy_repository(repository: RepositoryRecord, port: int | None = Non
 
 
 async def _sleep(seconds: float) -> None:
-    time.sleep(seconds)
+    await asyncio.sleep(seconds)

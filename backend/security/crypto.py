@@ -13,3 +13,9 @@ def decrypt_secret(ciphertext: str) -> str:
     """Decrypt a Fernet token string produced by :func:`encrypt_secret`."""
     fernet = get_fernet()
     return fernet.decrypt(ciphertext.encode("ascii")).decode("utf-8")
+
+
+def rotate_secret(ciphertext: str) -> str:
+    """Re-encrypt an existing ciphertext under the current primary Fernet key."""
+    fernet = get_fernet()
+    return fernet.rotate(ciphertext.encode("ascii")).decode("ascii")

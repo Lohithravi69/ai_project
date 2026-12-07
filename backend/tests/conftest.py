@@ -6,11 +6,19 @@ from sqlalchemy import select
 
 from backend.database.models import User
 from backend.main import app
+from backend.middleware.rate_limit import RateLimitMiddleware
 from backend.security.passwords import hash_password
 from backend.security.tokens import create_access_token
 
 TEST_USERNAME = "testadmin"
 TEST_PASSWORD = "testpassword123"
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter_between_tests():
+    RateLimitMiddleware.reset_all()
+    yield
+    RateLimitMiddleware.reset_all()
 
 
 @pytest.fixture

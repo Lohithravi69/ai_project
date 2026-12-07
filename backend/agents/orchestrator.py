@@ -31,7 +31,7 @@ class AgentOrchestrator:
         self._evaluator = SelfEvaluator(self._ollama)
         self._analytics = RepoAnalytics(self._experience_store)
 
-    async def run_full_pipeline(self, request: AgentRunRequest) -> AgentRunResponse:
+    async def run_full_pipeline(self, request: AgentRunRequest, *, owner_id: str | None = None) -> AgentRunResponse:
         context = AgentContext()
         context.user_request = request.request_text
         context.repository_id = request.repository_id
@@ -41,6 +41,8 @@ class AgentOrchestrator:
             objective=request.request_text[:500],
             reasoning=request.request_text,
             agent_status="running",
+            owner_id=owner_id,
+            created_by_user_id=owner_id,
         )
         self.session.add(plan)
         await self.session.commit()

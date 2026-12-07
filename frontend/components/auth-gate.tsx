@@ -3,8 +3,8 @@
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
-import { clearTokens, getAccessToken, getApiKey, getRefreshToken, getStoredUser, isAuthenticated } from '../lib/auth';
-import { fetchMe } from '../lib/api';
+import { clearApiKey, clearTokens, getAccessToken, getRefreshToken, getStoredUser, isAuthenticated } from '../lib/auth';
+import { backendUrl, fetchMe } from '../lib/api';
 import { Button } from './ui/button';
 
 const AUTH_PAGES = new Set(['/login', '/register']);
@@ -16,12 +16,6 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const [checking, setChecking] = useState(true);
 
   async function checkAuth() {
-    const apiKeyOnly = !getAccessToken() && !getRefreshToken() && Boolean(getApiKey());
-    if (apiKeyOnly) {
-      setAuthed(true);
-      setChecking(false);
-      return;
-    }
     if (!isAuthenticated()) {
       setAuthed(false);
       setChecking(false);
@@ -32,6 +26,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       setAuthed(true);
     } catch {
       clearTokens();
+      clearApiKey();
       setAuthed(false);
     } finally {
       setChecking(false);
@@ -96,8 +91,21 @@ export function LogoutButton() {
       <Button
         variant="outline"
         size="sm"
-        onClick={() => {
+        onClick={async () => {
+          const access = getAccessToken();
+          const refresh = getRefreshToken();
+          if (access) {
+            await fetch(`${backendUrl}/api/auth/logout`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${access}`,
+              },
+              body: JSON.stringify({ refresh_token: refresh, revoke_all_sessions: false }),
+            }).catch(() => undefined);
+          }
           clearTokens();
+          clearApiKey();
           window.location.assign('/login');
         }}
       >

@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.config import get_settings
+from backend.execution.security import build_safe_subprocess_env
 
 
 class ValidationResult:
@@ -35,7 +36,7 @@ class ValidationEngine:
         if test_path:
             cmd.append(test_path)
         try:
-            completed = subprocess.run(cmd, cwd=repo_path, capture_output=True, text=True, timeout=300)
+            completed = subprocess.run(cmd, cwd=repo_path, env=build_safe_subprocess_env(), capture_output=True, text=True, timeout=300)
             duration_ms = int((time.perf_counter() - start) * 1000)
             return ValidationResult(
                 success=completed.returncode == 0,
@@ -53,7 +54,7 @@ class ValidationEngine:
 
         start = time.perf_counter()
         try:
-            completed = subprocess.run([tool, "check", "."], cwd=repo_path, capture_output=True, text=True, timeout=60)
+            completed = subprocess.run([tool, "format", "--check", "."], cwd=repo_path, env=build_safe_subprocess_env(), capture_output=True, text=True, timeout=60)
             duration_ms = int((time.perf_counter() - start) * 1000)
             return ValidationResult(
                 success=completed.returncode == 0,
@@ -70,7 +71,7 @@ class ValidationEngine:
 
         start = time.perf_counter()
         try:
-            completed = subprocess.run([tool, "check", "."], cwd=repo_path, capture_output=True, text=True, timeout=60)
+            completed = subprocess.run([tool, "check", "."], cwd=repo_path, env=build_safe_subprocess_env(), capture_output=True, text=True, timeout=60)
             duration_ms = int((time.perf_counter() - start) * 1000)
             return ValidationResult(
                 success=completed.returncode == 0,
@@ -87,7 +88,7 @@ class ValidationEngine:
 
         start = time.perf_counter()
         try:
-            completed = subprocess.run([tool, "."], cwd=repo_path, capture_output=True, text=True, timeout=120)
+            completed = subprocess.run([tool, "."], cwd=repo_path, env=build_safe_subprocess_env(), capture_output=True, text=True, timeout=120)
             duration_ms = int((time.perf_counter() - start) * 1000)
             return ValidationResult(
                 success=completed.returncode == 0,

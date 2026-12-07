@@ -107,9 +107,12 @@ class TestGitHubClientCloneOrPull:
             )
             assert result == str(local_path)
             mock_repo_cls.clone_from.assert_called_once()
-            args, _ = mock_repo_cls.clone_from.call_args
-            assert "https://fake_token@" in args[0]
+            args, kwargs = mock_repo_cls.clone_from.call_args
+            # IMP-02 SEC-08: credentials must never be embedded in remote URL (.git/config)
+            assert "fake_token" not in args[0]
+            assert args[0] == "https://github.com/testuser/test-repo.git"
             assert str(local_path) == str(args[1])
+            assert kwargs.get("env", {}).get("GIT_CONFIG_KEY_0") == "http.extraHeader"
 
     def test_clone_without_token(self, tmp_path: Path, mock_github):
         local_path = tmp_path / "repos" / "testuser__test-repo"

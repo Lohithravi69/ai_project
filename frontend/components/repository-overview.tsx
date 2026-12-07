@@ -350,7 +350,9 @@ export function RepositoryOverview({ repository, onBack, onOpenVSCode }: Reposit
             <Sparkles size={13} className="text-yellow-400" />
           </div>
           <p className="text-lg font-bold text-white mt-1">
-            {summary ? summary.total_symbols : files.reduce((acc, f) => acc + (f.symbols_json ? Object.keys(f.symbols_json).length : 0), 0)}
+            {summary
+              ? summary.function_count + summary.class_count + summary.route_count
+              : files.reduce((acc, f) => acc + (f.symbols_json ? Object.keys(f.symbols_json).length : 0), 0)}
           </p>
         </div>
 

@@ -6,6 +6,7 @@ from typing import Any, Dict, List
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.embeddings.ollama_client import OllamaClient
+from backend.security.prompt_guard import UNTRUSTED_DATA_SYSTEM_RULE, wrap_untrusted_content
 from backend.services.observability_service import ObservabilityService
 from backend.services.retriever import Retriever
 from backend.services.memory_service import MemoryService
@@ -39,6 +40,7 @@ class RagOrchestrator:
 
         # Step 3: build prompt
         system_prompt = (
+            f"{UNTRUSTED_DATA_SYSTEM_RULE}\n"
             "You are an AI assistant specialized in explaining codebases. Use the provided contexts and memories only. "
             "Cite sources by file path and chunk id where possible."
         )
@@ -46,13 +48,17 @@ class RagOrchestrator:
         context_texts = []
         sources = []
         for c in contexts:
-            content = c.get("content")
+            content = str(c.get("content") or "")
             meta = c.get("metadata") or {}
-            source = meta.get("file_path") or meta.get("repository_id") or c.get("id")
-            context_texts.append(f"SOURCE: {source}\n{content}")
+            source = str(meta.get("file_path") or meta.get("repository_id") or c.get("id") or "chunk")
+            context_texts.append(wrap_untrusted_content(source, content, max_chars=2500))
             sources.append({"id": c.get("id"), "score": c.get("score"), "metadata": meta})
 
-        memory_text = "\n".join([m.get("content") for m in stm]) if stm else ""
+        memory_text = wrap_untrusted_content(
+            "short_term_memory",
+            "\n".join([str(m.get("content") or "") for m in stm]) if stm else "",
+            max_chars=2000,
+        )
 
         user_message = """
         Query:

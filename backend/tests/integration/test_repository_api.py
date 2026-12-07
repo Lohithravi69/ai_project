@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import select
@@ -193,7 +193,10 @@ class TestRepositorySync:
 
         repo_id = asyncio.run(_get_repo_id())
 
-        with patch("backend.services.repository_service.GitHubClient") as mock_gh_cls:
+        with (
+            patch("backend.services.repository_service.GitHubClient") as mock_gh_cls,
+            patch("backend.services.scanner_service.ScannerService.scan_repository", new_callable=AsyncMock) as mock_scan,
+        ):
             mock_client = MagicMock()
             mock_client.clone_or_pull.return_value = "/tmp/repos/testuser__repo1"
             mock_gh_cls.return_value = mock_client
@@ -206,6 +209,7 @@ class TestRepositorySync:
             assert response.status_code == 200
             data = response.json()
             assert data["scan_status"] == "synced"
+            mock_scan.assert_awaited_once_with(repo_id)
 
     def test_sync_repository_not_found(self, client, test_db):
         response = client.post(

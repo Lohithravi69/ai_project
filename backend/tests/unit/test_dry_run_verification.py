@@ -69,7 +69,6 @@ class TestDryRunNoFilesystemChanges:
         _assert_no_changes(before, _get_fs_state(tmp_path))
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(reason="Pre-existing bug: WriteFileTool.dry_run calls safe_read_text without max_bytes arg", strict=False)
     async def test_write_file_dry_run(self, git_repo: Path):
         registry = ToolRegistry()
         before = _get_fs_state(git_repo)
@@ -228,6 +227,8 @@ class TestDryRunNoFilesystemChanges:
     async def test_restart_container_dry_run(self, tmp_path: Path):
         registry = ToolRegistry()
         before = _get_fs_state(tmp_path)
-        result = await registry.dry_run("RestartContainer", {"repository_id": "test", "container_name": "test-container", "dry_run": True})
+        result = await registry.dry_run("RestartContainer", {"repository_id": "test", "container_name": "ai-dev-os-backend", "dry_run": True})
         assert result.success
+        with pytest.raises(PermissionError):
+            await registry.dry_run("RestartContainer", {"repository_id": "test", "container_name": "test-container", "dry_run": True})
         _assert_no_changes(before, _get_fs_state(tmp_path))

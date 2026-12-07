@@ -6,7 +6,8 @@ import json
 import logging
 import math
 import secrets
-from typing import Any
+
+from backend.security.crypto import decrypt_secret, encrypt_secret
 
 logger = logging.getLogger(__name__)
 
@@ -16,46 +17,47 @@ def generate_biometric_salt() -> str:
 
 
 def hash_biometric_template(template: str, salt: str) -> str:
-    """Generate salted cryptographic hash of a biometric feature template."""
-    h = hashlib.sha256()
-    h.update(salt.encode("utf-8"))
-    h.update(template.encode("utf-8"))
-    return h.hexdigest()
+    """Generate a domain-separated salted PBKDF2-HMAC-SHA256 hash of a biometric template."""
+    derived = hashlib.pbkdf2_hmac(
+        "sha256",
+        template.encode("utf-8"),
+        salt.encode("utf-8"),
+        100_000,
+    )
+    return derived.hex()
+
+
+def encrypt_biometric_vector(template: str) -> str | None:
+    """Encrypt numeric vector biometric templates for at-rest storage; return None for non-vectors."""
+    stripped = template.strip()
+    if not stripped.startswith("["):
+        return None
+    try:
+        parsed = json.loads(stripped)
+        if isinstance(parsed, list) and parsed and all(isinstance(x, (int, float)) for x in parsed):
+            return encrypt_secret(stripped)
+    except Exception:
+        return None
+    return None
 
 
 def compute_template_similarity(template_a: str, template_b: str) -> float:
-    """
-    Compute similarity between two biometric feature descriptors.
-    Supports either:
-    1) Numeric array vectors (e.g., [0.12, 0.45, -0.22, ...]) -> Cosine similarity
-    2) Hex/Base64 string hashes/signatures -> Hamming distance ratio
-    """
-    # 1. Exact match (fast path)
-    if template_a == template_b:
+    """Compute similarity between two biometric feature vectors using cosine similarity."""
+    if hmac.compare_digest(template_a, template_b):
         return 1.0
 
-    # 2. Try JSON numeric vector comparison (e.g., face landmarks or embeddings)
     try:
-        vec_a = json.loads(template_a) if template_a.startswith("[") else None
-        vec_b = json.loads(template_b) if template_b.startswith("[") else None
+        vec_a = json.loads(template_a) if template_a.strip().startswith("[") else None
+        vec_b = json.loads(template_b) if template_b.strip().startswith("[") else None
         if isinstance(vec_a, list) and isinstance(vec_b, list) and len(vec_a) == len(vec_b) and len(vec_a) > 0:
-            # Cosine similarity
-            dot = sum(a * b for a, b in zip(vec_a, vec_b))
-            norm_a = math.sqrt(sum(a * a for a in vec_a))
-            norm_b = math.sqrt(sum(b * b for b in vec_b))
+            dot = sum(float(a) * float(b) for a, b in zip(vec_a, vec_b))
+            norm_a = math.sqrt(sum(float(a) * float(a) for a in vec_a))
+            norm_b = math.sqrt(sum(float(b) * float(b) for b in vec_b))
             if norm_a > 0 and norm_b > 0:
                 sim = dot / (norm_a * norm_b)
-                # Bound between 0.0 and 1.0
                 return max(0.0, min(1.0, (sim + 1.0) / 2.0 if sim < 0 else sim))
     except Exception:
         pass
-
-    # 3. String token / hash distance (Levenshtein or character matching)
-    if len(template_a) > 0 and len(template_b) > 0:
-        min_len = min(len(template_a), len(template_b))
-        max_len = max(len(template_a), len(template_b))
-        matches = sum(1 for i in range(min_len) if template_a[i] == template_b[i])
-        return matches / max_len
 
     return 0.0
 
@@ -64,21 +66,20 @@ def verify_live_biometric(
     incoming_template: str,
     stored_hash: str,
     stored_salt: str,
-    stored_template_ref: str | None = None,
+    stored_template_encrypted: str | None = None,
     threshold: float = 0.85,
 ) -> tuple[bool, float]:
-    """
-    Verify incoming live biometric against stored template hash and reference.
-    Returns (is_valid, match_score).
-    """
-    # Check exact hash match first
+    """Verify incoming biometric against salted hash and encrypted vector reference."""
     incoming_hash = hash_biometric_template(incoming_template, stored_salt)
     if hmac.compare_digest(incoming_hash, stored_hash):
         return True, 1.0
 
-    # If reference template is stored in encrypted/raw metadata, compute fuzzy similarity
-    if stored_template_ref:
-        sim = compute_template_similarity(incoming_template, stored_template_ref)
+    if stored_template_encrypted:
+        try:
+            ref = decrypt_secret(stored_template_encrypted)
+        except Exception:
+            return False, 0.0
+        sim = compute_template_similarity(incoming_template, ref)
         if sim >= threshold:
             return True, sim
         return False, sim

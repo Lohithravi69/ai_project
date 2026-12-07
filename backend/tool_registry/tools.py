@@ -16,6 +16,15 @@ from uuid import uuid4
 from git import Repo
 from pydantic import BaseModel, Field
 
+from backend.execution.security import (
+    PermissionValidator,
+    build_safe_subprocess_env,
+    parse_and_validate_command,
+    resolve_safe_path,
+    validate_branch_name,
+    validate_container_name,
+)
+from backend.security.redaction import redact_secrets
 from backend.tool_registry.base import BaseTool, ToolRunResult, ToolSpec
 from backend.utils.files import hash_content, iter_text_files, safe_read_text
 
@@ -169,7 +178,14 @@ def _resolve_local_path(repository_id: str) -> str:
     return str(Path(settings.repositories_root) / repository_id)
 
 
-async def _get_repo_path(repository_id: str) -> str:
+async def _get_repo_path(repository_id: str, /, **kwargs: Any) -> str:
+    ws_path = kwargs.get("workspace_path")
+    if ws_path:
+        from backend.config import get_settings
+
+        settings = get_settings()
+        PermissionValidator().validate_workspace_path(str(ws_path), settings.repositories_root)
+        return str(ws_path)
     try:
         from sqlalchemy import select
 
@@ -208,13 +224,13 @@ class ReadFileTool(BaseTool):
         return ToolRunResult(success=True, result={"path": payload["path"], "would_read": True}, affected_files=[payload["path"]], estimated_impact="read-only")
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        full_path = Path(repo_path) / payload["path"]
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        full_path = resolve_safe_path(repo_path, payload["path"])
         if not full_path.exists():
             return ToolRunResult(success=False, exception_message=f"File not found: {payload['path']}")
         content = safe_read_text(full_path)
         metadata = {
-            "path": str(full_path.relative_to(Path(repo_path))),
+            "path": str(full_path.relative_to(Path(repo_path).resolve())),
             "size_bytes": full_path.stat().st_size,
             "hash": hash_content(content or ""),
         }
@@ -246,8 +262,8 @@ class WriteFileTool(BaseTool):
         return WriteFileInput
 
     async def dry_run(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        full_path = Path(repo_path) / payload["path"]
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        full_path = resolve_safe_path(repo_path, payload["path"])
         existing = ""
         if full_path.exists():
             existing = safe_read_text(full_path, max_bytes=10_000_000) or ""
@@ -270,8 +286,8 @@ class WriteFileTool(BaseTool):
         )
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        full_path = Path(repo_path) / payload["path"]
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        full_path = resolve_safe_path(repo_path, payload["path"])
         full_path.parent.mkdir(parents=True, exist_ok=True)
         full_path.write_text(payload["content"], encoding="utf-8")
         return ToolRunResult(
@@ -303,15 +319,15 @@ class CreateFileTool(BaseTool):
         return CreateFileInput
 
     async def dry_run(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        full_path = Path(repo_path) / payload["path"]
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        full_path = resolve_safe_path(repo_path, payload["path"])
         if full_path.exists():
             return ToolRunResult(success=False, exception_message=f"File already exists: {payload['path']}")
         return ToolRunResult(success=True, result={"path": payload["path"], "would_create": True}, affected_files=[payload["path"]], estimated_impact="creates one file")
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        full_path = Path(repo_path) / payload["path"]
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        full_path = resolve_safe_path(repo_path, payload["path"])
         if full_path.exists():
             return ToolRunResult(success=False, exception_message=f"File already exists: {payload['path']}")
         full_path.parent.mkdir(parents=True, exist_ok=True)
@@ -339,8 +355,8 @@ class DeleteFileTool(BaseTool):
         return DeleteFileInput
 
     async def dry_run(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        full_path = Path(repo_path) / payload["path"]
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        full_path = resolve_safe_path(repo_path, payload["path"])
         if not full_path.exists():
             return ToolRunResult(success=False, exception_message=f"File not found: {payload['path']}")
         return ToolRunResult(
@@ -352,8 +368,8 @@ class DeleteFileTool(BaseTool):
         )
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        full_path = Path(repo_path) / payload["path"]
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        full_path = resolve_safe_path(repo_path, payload["path"])
         if not full_path.exists():
             return ToolRunResult(success=False, exception_message=f"File not found: {payload['path']}")
         full_path.unlink()
@@ -380,9 +396,9 @@ class MoveFileTool(BaseTool):
         return MoveFileInput
 
     async def dry_run(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        source = Path(repo_path) / payload["path"]
-        dest = Path(repo_path) / payload["destination"]
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        source = resolve_safe_path(repo_path, payload["path"])
+        dest = resolve_safe_path(repo_path, payload["destination"])
         if not source.exists():
             return ToolRunResult(success=False, exception_message=f"Source not found: {payload['path']}")
         if dest.exists():
@@ -395,9 +411,9 @@ class MoveFileTool(BaseTool):
         )
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        source = Path(repo_path) / payload["path"]
-        dest = Path(repo_path) / payload["destination"]
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        source = resolve_safe_path(repo_path, payload["path"])
+        dest = resolve_safe_path(repo_path, payload["destination"])
         if not source.exists():
             return ToolRunResult(success=False, exception_message=f"Source not found: {payload['path']}")
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -432,14 +448,15 @@ class SearchRepositoryTool(BaseTool):
         return ToolRunResult(success=True, result={"query": payload["query"], "would_search": True}, estimated_impact="read-only search")
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        root = Path(repo_path)
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        root = Path(repo_path).resolve()
+        prefix_path = resolve_safe_path(root, payload["path_prefix"], allow_root=True) if payload.get("path_prefix") else None
         pattern = payload["query"] if payload.get("regex") else re.escape(payload["query"])
         flags = 0 if payload.get("case_sensitive") else re.IGNORECASE
         compiled = re.compile(pattern, flags)
         matches: list[dict[str, Any]] = []
         for file_path in iter_text_files(root):
-            if payload.get("path_prefix") and not str(file_path).startswith(str(root / payload["path_prefix"])):
+            if prefix_path is not None and not file_path.resolve().is_relative_to(prefix_path):
                 continue
             text_content = safe_read_text(file_path)
             if not text_content:
@@ -476,16 +493,17 @@ class ListFilesTool(BaseTool):
         return ToolRunResult(success=True, result={"would_list": True}, estimated_impact="read-only listing")
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        root = Path(repo_path)
-        base = (root / payload["path"]).resolve() if payload.get("path") else root
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        root = Path(repo_path).resolve()
+        base = resolve_safe_path(root, payload["path"], allow_root=True) if payload.get("path") else root
         files: list[str] = []
         for fp in base.rglob("*"):
-            if fp.is_file():
+            if fp.is_file() and not fp.is_symlink():
                 try:
-                    files.append(str(fp.relative_to(root)))
+                    if fp.resolve().is_relative_to(root):
+                        files.append(str(fp.relative_to(root)))
                 except ValueError:
-                    files.append(str(fp))
+                    continue
         return ToolRunResult(success=True, result={"files": sorted(files)}, estimated_impact="read-only listing")
 
 
@@ -511,7 +529,7 @@ class GitStatusTool(BaseTool):
         return ToolRunResult(success=True, result={"would_show_status": True}, estimated_impact="read-only git metadata")
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
         repo = Repo(repo_path)
         status = repo.git.status("--short")
         files = []
@@ -547,19 +565,21 @@ class GitDiffTool(BaseTool):
         return ToolRunResult(success=True, result={"would_show_diff": True}, estimated_impact="read-only diff")
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
         repo = Repo(repo_path)
 
         def _diff() -> str:
             if payload.get("ref_a") and payload.get("ref_b"):
                 args = [payload["ref_a"], payload["ref_b"]]
                 if payload.get("path"):
-                    args.extend(["--", payload["path"]])
+                    safe = resolve_safe_path(repo_path, payload["path"], allow_root=True)
+                    args.extend(["--", str(safe.relative_to(Path(repo_path).resolve()))])
                 return repo.git.diff(*args)
             if payload.get("ref_a"):
                 args = [payload["ref_a"]]
                 if payload.get("path"):
-                    args.extend(["--", payload["path"]])
+                    safe = resolve_safe_path(repo_path, payload["path"], allow_root=True)
+                    args.extend(["--", str(safe.relative_to(Path(repo_path).resolve()))])
                 return repo.git.diff(*args)
             return repo.git.diff()
 
@@ -593,23 +613,25 @@ class CreateBranchTool(BaseTool):
         return CreateBranchInput
 
     async def dry_run(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
+        branch = validate_branch_name(payload["branch_name"])
         return ToolRunResult(
             success=True,
-            result={"branch_name": payload["branch_name"], "from_ref": payload.get("from_ref"), "would_create": True},
+            result={"branch_name": branch, "from_ref": payload.get("from_ref"), "would_create": True},
             estimated_impact="changes repository branch pointer",
             risks=["branch switch"],
         )
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
+        branch = validate_branch_name(payload["branch_name"])
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
         repo = Repo(repo_path)
         if payload.get("from_ref"):
-            repo.git.checkout("-B", payload["branch_name"], payload["from_ref"])
+            repo.git.checkout("-B", branch, payload["from_ref"])
         else:
-            repo.git.checkout("-B", payload["branch_name"])
+            repo.git.checkout("-B", branch)
         return ToolRunResult(
             success=True,
-            result={"branch_name": payload["branch_name"], "from_ref": payload.get("from_ref"), "current_branch": payload["branch_name"]},
+            result={"branch_name": branch, "from_ref": payload.get("from_ref"), "current_branch": branch},
             estimated_impact="changes repository branch pointer",
             risks=["branch switch"],
         )
@@ -635,15 +657,17 @@ class CheckoutBranchTool(BaseTool):
         return CheckoutBranchInput
 
     async def dry_run(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
+        branch = validate_branch_name(payload["branch_name"])
         return ToolRunResult(
             success=True,
-            result={"branch_name": payload["branch_name"], "would_checkout": True},
+            result={"branch_name": branch, "would_checkout": True},
             estimated_impact="switches branch",
             risks=["branch switch"],
         )
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
+        branch = validate_branch_name(payload["branch_name"])
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
         repo = Repo(repo_path)
         prev = None
         try:
@@ -651,13 +675,13 @@ class CheckoutBranchTool(BaseTool):
         except Exception:
             prev = "DETACHED"
         try:
-            repo.git.checkout(payload["branch_name"])
+            repo.git.checkout(branch)
         except Exception:
             if payload.get("create_if_missing"):
-                repo.git.checkout("-b", payload["branch_name"])
+                repo.git.checkout("-b", branch)
             else:
-                return ToolRunResult(success=False, exception_message=f"Branch not found: {payload['branch_name']}")
-        return ToolRunResult(success=True, result={"branch_name": payload["branch_name"], "previous_branch": prev}, estimated_impact="switches branch", risks=["branch switch"])
+                return ToolRunResult(success=False, exception_message=f"Branch not found: {branch}")
+        return ToolRunResult(success=True, result={"branch_name": branch, "previous_branch": prev}, estimated_impact="switches branch", risks=["branch switch"])
 
 
 # ── CommitChanges ─────────────────────────────────────────────────────────────
@@ -688,7 +712,7 @@ class CommitChangesTool(BaseTool):
         )
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
         repo = Repo(repo_path)
         repo.git.add(A=True)
         repo.index.commit(payload["message"])
@@ -756,17 +780,19 @@ class RunPyTestTool(BaseTool):
         return ToolRunResult(success=True, result={"would_run": True, "command": "pytest"}, estimated_impact="runs tests only", risks=["test runtime"])
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
         cmd = ["python", "-m", "pytest"]
         if payload.get("test_path"):
-            cmd.append(payload["test_path"])
+            safe_test = resolve_safe_path(repo_path, payload["test_path"], allow_root=True)
+            cmd.append(str(safe_test.relative_to(Path(repo_path).resolve())))
         if payload.get("options"):
-            cmd.extend(shlex.split(payload["options"]))
-        completed = subprocess.run(cmd, cwd=repo_path, capture_output=True, text=True, timeout=300)
+            extra = parse_and_validate_command("pytest " + payload["options"])[1:]
+            cmd.extend(extra)
+        completed = subprocess.run(cmd, cwd=repo_path, env=build_safe_subprocess_env(), capture_output=True, text=True, timeout=300)
         success = completed.returncode == 0
         return ToolRunResult(
             success=success,
-            result={"command": " ".join(cmd), "returncode": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr},
+            result={"command": " ".join(cmd), "returncode": completed.returncode, "stdout": redact_secrets(completed.stdout), "stderr": redact_secrets(completed.stderr)},
             estimated_impact="runs tests only",
             risks=["test runtime"],
         )
@@ -794,17 +820,19 @@ class RunPlaywrightTool(BaseTool):
         return ToolRunResult(success=True, result={"would_run": True, "command": "playwright"}, estimated_impact="runs browser tests", risks=["test runtime"])
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
         cmd = ["npx", "playwright", "test"]
         if payload.get("test_path"):
-            cmd.append(payload["test_path"])
+            safe_test = resolve_safe_path(repo_path, payload["test_path"], allow_root=True)
+            cmd.append(str(safe_test.relative_to(Path(repo_path).resolve())))
         if payload.get("options"):
-            cmd.extend(shlex.split(payload["options"]))
-        completed = subprocess.run(cmd, cwd=repo_path, capture_output=True, text=True, timeout=300)
+            extra = [tok for tok in shlex.split(payload["options"]) if tok.startswith(("--project", "--grep", "-g", "--reporter"))]
+            cmd.extend(extra)
+        completed = subprocess.run(cmd, cwd=repo_path, env=build_safe_subprocess_env(), capture_output=True, text=True, timeout=300)
         success = completed.returncode == 0
         return ToolRunResult(
             success=success,
-            result={"command": " ".join(cmd), "returncode": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr},
+            result={"command": " ".join(cmd), "returncode": completed.returncode, "stdout": redact_secrets(completed.stdout), "stderr": redact_secrets(completed.stderr)},
             estimated_impact="runs browser tests",
             risks=["test runtime"],
         )
@@ -838,10 +866,7 @@ class RunShellRestrictedTool(BaseTool):
         return RunShellRestrictedInput
 
     def _validate_command(self, command: str) -> list[str]:
-        normalized = " ".join(shlex.split(command, posix=os.name != "nt")).lower()
-        if not any(normalized.startswith(prefix) for prefix in ALLOWED_SHELL_PREFIXES):
-            raise ValueError(f"Command is not allowed by the restricted shell policy: {command}")
-        return shlex.split(command, posix=os.name != "nt")
+        return parse_and_validate_command(command)
 
     async def dry_run(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
         try:
@@ -855,12 +880,12 @@ class RunShellRestrictedTool(BaseTool):
             args = self._validate_command(payload["command"])
         except ValueError as exc:
             return ToolRunResult(success=False, exception_message=str(exc))
-        repo_path = await _get_repo_path(payload["repository_id"])
-        completed = subprocess.run(args, cwd=repo_path, capture_output=True, text=True, timeout=120, shell=False)
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        completed = subprocess.run(args, cwd=repo_path, env=build_safe_subprocess_env(), capture_output=True, text=True, timeout=120, shell=False)
         success = completed.returncode == 0
         return ToolRunResult(
             success=success,
-            result={"command": payload["command"], "returncode": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr},
+            result={"command": payload["command"], "returncode": completed.returncode, "stdout": redact_secrets(completed.stdout), "stderr": redact_secrets(completed.stderr)},
             estimated_impact="restricted shell command",
             risks=["command execution"],
         )
@@ -885,20 +910,26 @@ class FormatCodeTool(BaseTool):
         return FormatCodeInput
 
     async def dry_run(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        return ToolRunResult(success=True, result={"tool": payload.get("tool", "ruff"), "would_format": True}, estimated_impact="formats code", risks=["code formatting changes"])
+        tool = str(payload.get("tool", "ruff")).lower().strip()
+        if tool not in ("ruff", "black"):
+            return ToolRunResult(success=False, exception_message=f"Unsupported formatter '{tool}'. Allowed: ruff, black")
+        return ToolRunResult(success=True, result={"tool": tool, "would_format": True}, estimated_impact="formats code", risks=["code formatting changes"])
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
-        tool = payload.get("tool", "ruff")
-        cmd = [tool]
+        tool = str(payload.get("tool", "ruff")).lower().strip()
+        if tool not in ("ruff", "black"):
+            return ToolRunResult(success=False, exception_message=f"Unsupported formatter '{tool}'. Allowed: ruff, black")
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
+        cmd = [tool, "format"] if tool == "ruff" else [tool]
         if payload.get("path"):
-            cmd.append(payload["path"])
+            safe_target = resolve_safe_path(repo_path, payload["path"], allow_root=True)
+            cmd.append(str(safe_target.relative_to(Path(repo_path).resolve())))
         else:
             cmd.append(".")
-        completed = subprocess.run(cmd, cwd=repo_path, capture_output=True, text=True, timeout=60)
+        completed = subprocess.run(cmd, cwd=repo_path, env=build_safe_subprocess_env(), capture_output=True, text=True, timeout=60)
         return ToolRunResult(
             success=completed.returncode == 0,
-            result={"tool": tool, "formatted": completed.returncode == 0, "stdout": completed.stdout, "stderr": completed.stderr},
+            result={"tool": tool, "formatted": completed.returncode == 0, "stdout": redact_secrets(completed.stdout), "stderr": redact_secrets(completed.stderr)},
             affected_files=[payload["path"]] if payload.get("path") else [],
             estimated_impact="formats code",
             risks=["code formatting changes"],
@@ -972,9 +1003,13 @@ class QueryPostgresTool(BaseTool):
         from backend.database.session import async_session_maker
 
         sql = payload["sql"].strip()
-        if not re.match(r"^(select|with)\b", sql, flags=re.IGNORECASE):
-            return ToolRunResult(success=False, exception_message="Only read-only SELECT/WITH statements are allowed")
+        try:
+            PermissionValidator().validate_sql_read_only(sql)
+        except ValueError as exc:
+            return ToolRunResult(success=False, exception_message=str(exc))
         async with async_session_maker() as session:
+            if session.bind and session.bind.dialect.name == "postgresql":
+                await session.execute(text("SET TRANSACTION READ ONLY"))
             result = await session.execute(text(sql), payload.get("parameters", {}))
             rows = [dict(row) for row in result.mappings().all()]
             return ToolRunResult(success=True, result={"rows": rows, "row_count": len(rows)}, estimated_impact="read-only database query")
@@ -1002,14 +1037,14 @@ class ReadLogsTool(BaseTool):
         return ToolRunResult(success=True, result={"would_read_logs": True, "lines": payload.get("lines", 50)}, estimated_impact="read-only logs")
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        repo_path = await _get_repo_path(payload["repository_id"])
+        repo_path = await _get_repo_path(payload["repository_id"], **kwargs)
         log_dir = Path(repo_path) / "logs"
         logs = ""
         if log_dir.exists():
             log_files = sorted(log_dir.glob("*.log"), key=os.path.getmtime, reverse=True)
             if log_files:
                 log_content = safe_read_text(log_files[0]) or ""
-                lines = log_content.splitlines()
+                lines = redact_secrets(log_content).splitlines()
                 n = payload.get("lines", 50)
                 logs = "\n".join(lines[-n:])
         return ToolRunResult(success=True, result={"logs": logs, "lines": len(logs.splitlines()) if logs else 0}, estimated_impact="read-only logs")
@@ -1035,14 +1070,16 @@ class RestartContainerTool(BaseTool):
         return RestartContainerInput
 
     async def dry_run(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
+        validate_container_name(payload["container_name"])
         return ToolRunResult(success=True, result={"container_name": payload["container_name"], "would_restart": True}, estimated_impact="restarts container", risks=["service disruption"])
 
     async def execute(self, payload: dict[str, Any], **kwargs: Any) -> ToolRunResult:
-        completed = subprocess.run(["docker", "restart", payload["container_name"]], capture_output=True, text=True, timeout=60)
+        container_name = validate_container_name(payload["container_name"])
+        completed = subprocess.run(["docker", "restart", container_name], env=build_safe_subprocess_env(), capture_output=True, text=True, timeout=60)
         success = completed.returncode == 0
         return ToolRunResult(
             success=success,
-            result={"container": payload["container_name"], "restarted": success, "stdout": completed.stdout, "stderr": completed.stderr},
+            result={"container": container_name, "restarted": success, "stdout": completed.stdout, "stderr": completed.stderr},
             estimated_impact="restarts container",
             risks=["service disruption"],
         )

@@ -205,6 +205,7 @@ class TestSelfEvaluator:
             errors=[],
         )
         assert result.__class__.__name__ == "coroutine"
+        result.close()
 
     async def test_evaluate_with_errors(self):
         evaluator = SelfEvaluator(ollama_client=None)

@@ -11,6 +11,7 @@ from backend.config import get_settings
 from backend.database.session import engine, get_session
 from backend.execution.celery_app import celery_app
 from backend.monitoring.logging import logger
+from backend.security.deps import ROLE_ADMIN, CurrentUser, require_roles, scoped_repository_ids
 from backend.services.runtime_guard import RuntimeGuard
 
 try:
@@ -113,7 +114,11 @@ class SystemHealthResponse(BaseModel):
 
 
 @router.get("/observability/agents", response_model=AgentObservabilityResponse)
-async def agent_observability(session: AsyncSession = Depends(get_session)):
+async def agent_observability(
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    allowed = await scoped_repository_ids(session, current_user)
     executions_result = await session.execute(text("SELECT id, repository_id, agent_name, task_name, status, step_logs, metadata_json, error_message, started_at, finished_at, duration_ms FROM agent_executions ORDER BY started_at DESC LIMIT 100"))
     executions = [
         AgentExecutionOut(
@@ -130,6 +135,7 @@ async def agent_observability(session: AsyncSession = Depends(get_session)):
             duration_ms=int(row.get("duration_ms") or 0),
         )
         for row in executions_result.mappings().all()
+        if allowed is None or row["repository_id"] in allowed
     ]
     workers_info = _safe_inspect_workers()
     task_queue = {
@@ -141,7 +147,11 @@ async def agent_observability(session: AsyncSession = Depends(get_session)):
 
 
 @router.get("/observability/retrieval", response_model=RetrievalObservabilityResponse)
-async def retrieval_observability(session: AsyncSession = Depends(get_session)):
+async def retrieval_observability(
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    allowed = await scoped_repository_ids(session, current_user)
     result = await session.execute(
         text(
             "SELECT retrieval_id, repository_id, query_text, query_meta, results, top_k, latency_ms, created_at FROM retrieval_logs ORDER BY created_at DESC LIMIT 100"
@@ -159,14 +169,19 @@ async def retrieval_observability(session: AsyncSession = Depends(get_session)):
             created_at=str(row.get("created_at")) if row.get("created_at") else None,
         )
         for row in result.mappings().all()
+        if allowed is None or row["repository_id"] in allowed
     ]
     return RetrievalObservabilityResponse(logs=logs)
 
 
 @router.get("/observability/usage", response_model=UsageSummaryResponse)
-async def usage_observability(session: AsyncSession = Depends(get_session)):
-    result = await session.execute(text("SELECT query_meta FROM retrieval_logs ORDER BY created_at DESC LIMIT 250"))
-    rows = result.mappings().all()
+async def usage_observability(
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    allowed = await scoped_repository_ids(session, current_user)
+    result = await session.execute(text("SELECT repository_id, query_meta FROM retrieval_logs ORDER BY created_at DESC LIMIT 250"))
+    rows = [r for r in result.mappings().all() if allowed is None or r.get("repository_id") in allowed]
     if not rows:
         return UsageSummaryResponse(total_prompt_tokens=0, total_completion_tokens=0, avg_context_size=0.0, avg_retrieved_chunks=0.0, avg_response_time_ms=0.0, recent_queries=0)
 
@@ -194,7 +209,7 @@ async def usage_observability(session: AsyncSession = Depends(get_session)):
     )
 
 
-@router.get("/system/health", response_model=SystemHealthResponse)
+@router.get("/system/health", response_model=SystemHealthResponse, dependencies=[Depends(require_roles(ROLE_ADMIN))])
 async def system_health(session: AsyncSession = Depends(get_session)):
     settings = get_settings()
     guard = RuntimeGuard(settings)

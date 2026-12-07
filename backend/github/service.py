@@ -18,10 +18,11 @@ class GitHubService:
         self.session = session
         self.settings = get_settings()
 
-    async def connect_account(self, account_name: str, token: str) -> GitHubConnection:
+    async def connect_account(self, account_name: str, token: str, *, owner_id: str | None = None) -> GitHubConnection:
         client = GitHubClient(token)
         login = client.get_user_login()
         connection = GitHubConnection(
+            owner_id=owner_id,
             account_name=account_name,
             token_masked=self._mask_token(token),
             token_encrypted=encrypt_secret(token),
@@ -62,6 +63,8 @@ class GitHubService:
             if existing:
                 existing.clone_url = repo_info.clone_url
                 existing.default_branch = repo_info.default_branch
+                if existing.owner_id is None and connection.owner_id is not None:
+                    existing.owner_id = connection.owner_id
                 existing.language_summary = {"primary": repo_info.language, "stars": repo_info.stars, "forks": repo_info.forks}
                 existing.framework_summary = repo_info.metadata
                 repositories.append(existing)
@@ -69,6 +72,7 @@ class GitHubService:
 
             repository = RepositoryRecord(
                 connection_id=connection.id,
+                owner_id=connection.owner_id,
                 github_id=repo_info.github_id,
                 full_name=repo_info.full_name,
                 clone_url=repo_info.clone_url,

@@ -112,8 +112,10 @@ class TestToolRegistry:
         result = await registry.dry_run("ReadLogs", {"repository_id": "test", "lines": 50, "dry_run": True})
         assert result.success
 
-        result = await registry.dry_run("RestartContainer", {"repository_id": "test", "container_name": "test", "dry_run": True})
+        result = await registry.dry_run("RestartContainer", {"repository_id": "test", "container_name": "ai-dev-os-backend", "dry_run": True})
         assert result.success
+        with pytest.raises(PermissionError):
+            await registry.dry_run("RestartContainer", {"repository_id": "test", "container_name": "test", "dry_run": True})
 
 
 class TestDiffEngine:
@@ -177,7 +179,9 @@ class TestSecurity:
         from backend.execution.security import PermissionValidator
 
         v = PermissionValidator()
-        v.validate_sql_read_only("SELECT * FROM users")
+        v.validate_sql_read_only("SELECT id, full_name FROM repositories")
+        with pytest.raises(ValueError, match="sensitive"):
+            v.validate_sql_read_only("SELECT * FROM users")
         with pytest.raises(ValueError, match="Only read-only"):
             v.validate_sql_read_only("DELETE FROM users")
 

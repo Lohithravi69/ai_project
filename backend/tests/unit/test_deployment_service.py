@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 
 from backend.api.files import _extract_code
+from backend.config import get_settings
 from backend.database.models import RepositoryRecord
 from backend.services.deployment_service import (
     _free_port,
@@ -82,51 +83,71 @@ def test_free_port_returns_bindable_port():
     assert 29000 <= port < 29500
 
 
-def test_deploy_and_stop_static_preview(tmp_path):
-    static = _repo(tmp_path, "static")
-    root = resolve_repository_root(static)
-    (root / "index.html").write_text("<h1>hello preview</h1>", encoding="utf-8")
+def test_deploy_and_stop_static_preview(tmp_path, monkeypatch):
+    monkeypatch.setenv("REPOSITORIES_ROOT", str(tmp_path))
+    get_settings.cache_clear()
+    try:
+        static = _repo(tmp_path, "static")
+        root = resolve_repository_root(static)
+        (root / "index.html").write_text("<h1>hello preview</h1>", encoding="utf-8")
 
-    async def run():
-        port = _free_port(29100)
-        state = await deploy_repository(static, port=port)
-        return state
+        async def run():
+            port = _free_port(29100)
+            state = await deploy_repository(static, port=port)
+            return state
 
-    state = asyncio.run(run())
-    assert state.status == "running", state.message
-    assert state.url
-    ok, detail = asyncio.run(verify_preview(state.url))
-    assert ok, detail
+        state = asyncio.run(run())
+        assert state.status == "running", state.message
+        assert state.url
+        ok, detail = asyncio.run(verify_preview(state.url))
+        assert ok, detail
 
-    stop_preview(state)
-    assert state.status == "stopped"
-    assert state.pid is None
+        stop_preview(state)
+        assert state.status == "stopped"
+        assert state.pid is None
+    finally:
+        monkeypatch.delenv("REPOSITORIES_ROOT", raising=False)
+        get_settings.cache_clear()
 
 
 def test_deploy_with_relative_local_path(tmp_path, monkeypatch):
     """Regression: DB stores local_path relative; deployment must resolve it to absolute."""
+    monkeypatch.setenv("REPOSITORIES_ROOT", str(tmp_path))
+    get_settings.cache_clear()
     monkeypatch.chdir(tmp_path)
-    root = tmp_path / "relrepo"
-    root.mkdir()
-    (root / "index.html").write_bytes(b"<h1>relative preview</h1>")
-    rel = RepositoryRecord(
-        id="repo-rel",
-        connection_id="conn-1",
-        github_id=1,
-        full_name="owner/rel",
-        clone_url="",
-        local_path="relrepo",
-        scan_status="pending",
-    )
+    try:
+        root = tmp_path / "relrepo"
+        root.mkdir()
+        (root / "index.html").write_bytes(b"<h1>relative preview</h1>")
+        rel = RepositoryRecord(
+            id="repo-rel",
+            connection_id="conn-1",
+            github_id=1,
+            full_name="owner/rel",
+            clone_url="",
+            local_path="relrepo",
+            scan_status="pending",
+        )
 
-    async def run():
-        port = _free_port(29200)
-        state = await deploy_repository(rel, port=port)
-        return state
+        async def run():
+            port = _free_port(29200)
+            state = await deploy_repository(rel, port=port)
+            return state
 
-    state = asyncio.run(run())
-    assert state.status == "running", state.message
-    assert state.url
-    ok, detail = asyncio.run(verify_preview(state.url))
-    assert ok, detail
-    stop_preview(state)
+        state = asyncio.run(run())
+        assert state.status == "running", state.message
+        assert state.url
+        ok, detail = asyncio.run(verify_preview(state.url))
+        assert ok, detail
+        stop_preview(state)
+    finally:
+        monkeypatch.delenv("REPOSITORIES_ROOT", raising=False)
+        get_settings.cache_clear()
+
+
+def test_deploy_rejects_path_outside_workspace_root(tmp_path):
+    outside = _repo(tmp_path, "outside")
+    (resolve_repository_root(outside) / "index.html").write_text("<h1>blocked</h1>", encoding="utf-8")
+    state = asyncio.run(deploy_repository(outside, port=_free_port(29300)))
+    assert state.status == "error"
+    assert "outside configured workspace root" in state.message

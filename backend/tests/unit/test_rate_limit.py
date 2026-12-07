@@ -36,7 +36,8 @@ def test_in_memory_window_expires():
     assert limiter._allow_memory("ip:1.2.3.4", now + 61)
 
 
-def test_client_key_prefers_api_key():
+def test_client_key_prefers_hashed_api_key():
+    # Documented IMP-02 update: API keys are hashed before becoming rate-limit bucket keys.
     request = Request(
         scope={
             "type": "http",
@@ -46,7 +47,49 @@ def test_client_key_prefers_api_key():
             "client": ("9.9.9.9", 1234),
         }
     )
-    assert RateLimitMiddleware._client_key(request) == "apikey:k123"
+    key = RateLimitMiddleware._client_key(request)
+    assert key.startswith("apikey:")
+    assert "k123" not in key
+    assert len(key) == len("apikey:") + 24
+
+
+def test_auth_ip_key_ignores_forged_api_key_header():
+    request = Request(
+        scope={
+            "type": "http",
+            "method": "POST",
+            "path": "/api/auth/login",
+            "headers": [(b"x-api-key", b"spoofed")],
+            "client": ("9.9.9.9", 1234),
+        }
+    )
+    assert RateLimitMiddleware._ip_key(request) == "auth-ip:9.9.9.9"
+
+
+def test_auth_rate_limit_blocks_after_auth_threshold():
+    import asyncio
+    from starlette.responses import JSONResponse
+
+    limiter = RateLimitMiddleware(object(), max_requests=100, auth_max_requests=2, window_seconds=60)
+
+    async def ok_next(_req):
+        return JSONResponse({"ok": True})
+
+    async def _hit(key_val: str):
+        req = Request(
+            scope={
+                "type": "http",
+                "method": "POST",
+                "path": "/api/auth/login",
+                "headers": [(b"x-api-key", key_val.encode("ascii"))],
+                "client": ("10.0.0.5", 5000),
+            }
+        )
+        return await limiter.dispatch(req, ok_next)
+
+    assert asyncio.run(_hit("k1")).status_code == 200
+    assert asyncio.run(_hit("k2")).status_code == 200
+    assert asyncio.run(_hit("k3")).status_code == 429
 
 
 def test_client_key_falls_back_to_ip():

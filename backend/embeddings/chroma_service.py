@@ -28,16 +28,44 @@ class ChromaService:
     ) -> None:
         self._collection.upsert(ids=ids, documents=documents, embeddings=embeddings, metadatas=metadatas)
 
-    def search(self, query_embedding: list[float], repository_id: str, top_k: int = 5, chunk_type: str | None = None) -> list[dict[str, Any]]:
-        where_filter: dict[str, Any] = {"repository_id": repository_id}
-        if chunk_type:
-            where_filter["chunk_type"] = chunk_type
-        result = self._collection.query(
-            query_embeddings=[query_embedding],
-            n_results=top_k,
-            where=where_filter,
-            include=["documents", "metadatas", "distances"],
-        )
+    def search(
+        self,
+        query_embedding: list[float],
+        repository_id: str | None = None,
+        top_k: int = 5,
+        chunk_type: str | None = None,
+        allowed_repository_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if allowed_repository_ids is not None:
+            if not allowed_repository_ids:
+                return []
+            if repository_id:
+                if repository_id not in allowed_repository_ids:
+                    return []
+                repo_filter: dict[str, Any] = {"repository_id": repository_id}
+            else:
+                repo_filter = {"repository_id": {"$in": allowed_repository_ids}}
+        elif repository_id:
+            repo_filter = {"repository_id": repository_id}
+        else:
+            repo_filter = {}
+
+        if chunk_type and repo_filter:
+            where_filter: dict[str, Any] | None = {"$and": [repo_filter, {"chunk_type": chunk_type}]}
+        elif chunk_type:
+            where_filter = {"chunk_type": chunk_type}
+        else:
+            where_filter = repo_filter or None
+
+        query_kwargs: dict[str, Any] = {
+            "query_embeddings": [query_embedding],
+            "n_results": top_k,
+            "include": ["documents", "metadatas", "distances"],
+        }
+        if where_filter is not None:
+            query_kwargs["where"] = where_filter
+
+        result = self._collection.query(**query_kwargs)
         documents = result.get("documents", [[]])[0]
         metadatas = result.get("metadatas", [[]])[0]
         distances = result.get("distances", [[]])[0]

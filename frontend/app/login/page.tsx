@@ -218,19 +218,9 @@ export default function LoginPage() {
         <div className="mt-4 flex flex-col items-center gap-2 border-t border-white/5 pt-3 text-center">
           <button
             type="button"
-            onClick={async () => {
-              try {
-                // If master passkey is set, use demo, or trigger auto-passkey
-                const res = await loginWithMasterPasskey('admin').catch(() => null);
-                if (res) {
-                  handleAuthSuccess(res);
-                } else {
-                  setActiveTab('sensor');
-                  void handleScanBiometricSensor();
-                }
-              } catch {
-                setActiveTab('sensor');
-              }
+            onClick={() => {
+              setActiveTab('sensor');
+              void handleScanBiometricSensor();
             }}
             className="text-[11px] text-white/40 hover:text-blue-400 transition underline underline-offset-4 cursor-pointer"
           >

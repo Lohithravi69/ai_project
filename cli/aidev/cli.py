@@ -159,7 +159,8 @@ def plan(objective: str, repo: str, detail: str) -> None:
 @click.option("--repo", "-r", help="Repository ID")
 @click.option("--mode", "-m", default="full", type=click.Choice(["full", "plan-only", "code-only"]))
 @click.option("--wait", is_flag=True, help="Wait for completion")
-def execute(request_text: str, repo: str, mode: str, wait: bool) -> None:
+@click.pass_context
+def execute(ctx: click.Context, request_text: str, repo: str, mode: str, wait: bool) -> None:
     """Run the agent pipeline for a request."""
     if not _require_backend():
         return
@@ -189,7 +190,7 @@ def execute(request_text: str, repo: str, mode: str, wait: bool) -> None:
         if result.get("result_summary"):
             console.print(f"\nSummary: {result['result_summary']}")
 
-        if json_output:
+        if ctx.obj and ctx.obj.get("JSON"):
             _print_json(result)
     except Exception as e:
         _print_error(str(e))
@@ -306,7 +307,8 @@ def report(task: str, latest: bool) -> None:
 @click.option("--req", help="Requirements.txt content")
 @click.option("--version", "-v", default="v1.0.0")
 @click.option("--recommend", is_flag=True, help="Show recommendations after analysis")
-def evolve(files: tuple[str], req: str, version: str, recommend: bool) -> None:
+@click.pass_context
+def evolve(ctx: click.Context, files: tuple[str], req: str, version: str, recommend: bool) -> None:
     """Run full evolution analysis on code files."""
     if not _require_backend():
         return
@@ -339,7 +341,7 @@ def evolve(files: tuple[str], req: str, version: str, recommend: bool) -> None:
                     for item in items[:3]:
                         console.print(f"  • {item.get('title', '')[:80]}")
 
-        if json_output:
+        if ctx.obj and ctx.obj.get("JSON"):
             _print_json(result)
     except Exception as e:
         _print_error(str(e))

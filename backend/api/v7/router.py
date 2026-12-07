@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.models import RecommendationRecord, DebtItemRecord, VersionPlanRecord, AnalyticsTrendRecord, RepositoryRecord
 from backend.database.session import get_session
+from backend.security.deps import CurrentUser, authorize_repository, is_admin
 from backend.evolution import (
     TechnicalDebtAnalyzer,
     ArchitectureEvolutionEngine,
@@ -150,7 +151,11 @@ async def _update_rec_status(session: AsyncSession, rec_id: str, status: str) ->
 
 
 @router.post("/analyze/debt")
-async def analyze_debt(payload: AnalyzeFilesRequest, session: AsyncSession = Depends(get_session)):
+async def analyze_debt(
+    payload: AnalyzeFilesRequest,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
     items = _debt.analyze_files(payload.files)
     summary = _debt.generate_summary(items)
     item_dicts = [i.to_dict() for i in items]
@@ -159,7 +164,11 @@ async def analyze_debt(payload: AnalyzeFilesRequest, session: AsyncSession = Dep
 
 
 @router.post("/analyze/debt/file")
-async def analyze_debt_file(file_path: str = Query(...), content: str = Query(...)):
+async def analyze_debt_file(
+    current_user: CurrentUser,
+    file_path: str = Query(...),
+    content: str = Query(...),
+):
     items = _debt.analyze_file(file_path, content)
     summary = _debt.generate_summary(items)
     return {"items": [i.to_dict() for i in items], "summary": summary}
@@ -169,7 +178,7 @@ async def analyze_debt_file(file_path: str = Query(...), content: str = Query(..
 
 
 @router.post("/analyze/architecture")
-async def analyze_architecture(payload: AnalyzeFilesRequest):
+async def analyze_architecture(payload: AnalyzeFilesRequest, current_user: CurrentUser):
     changes = _arch.analyze_files(payload.files)
     report = _arch.generate_evolution_report(changes)
     return {"changes": [c.to_dict() for c in changes], "report": report}
@@ -179,14 +188,14 @@ async def analyze_architecture(payload: AnalyzeFilesRequest):
 
 
 @router.post("/analyze/dependencies/requirements")
-async def analyze_dependencies_req(payload: RequirementsRequest):
+async def analyze_dependencies_req(payload: RequirementsRequest, current_user: CurrentUser):
     recs = _dep.analyze_requirements(payload.content)
     plan = _dep.generate_upgrade_plan(recs)
     return {"recommendations": [r.to_dict() for r in recs], "upgrade_plan": plan}
 
 
 @router.post("/analyze/dependencies/imports")
-async def analyze_dependencies_imports(payload: ImportsRequest):
+async def analyze_dependencies_imports(payload: ImportsRequest, current_user: CurrentUser):
     recs = _dep.analyze_imports(payload.imports)
     return {"recommendations": [r.to_dict() for r in recs]}
 
@@ -195,7 +204,7 @@ async def analyze_dependencies_imports(payload: ImportsRequest):
 
 
 @router.post("/analyze/performance")
-async def analyze_performance(payload: AnalyzeFilesRequest):
+async def analyze_performance(payload: AnalyzeFilesRequest, current_user: CurrentUser):
     findings = _perf.analyze_files(payload.files)
     summary = _perf.generate_summary(findings)
     return {"findings": [f.to_dict() for f in findings], "summary": summary}
@@ -205,7 +214,7 @@ async def analyze_performance(payload: AnalyzeFilesRequest):
 
 
 @router.post("/analyze/security")
-async def analyze_security(payload: AnalyzeFilesRequest):
+async def analyze_security(payload: AnalyzeFilesRequest, current_user: CurrentUser):
     findings = _sec.analyze_files(payload.files)
     summary = _sec.generate_summary(findings)
     return {"findings": [f.to_dict() for f in findings], "summary": summary}
@@ -215,7 +224,11 @@ async def analyze_security(payload: AnalyzeFilesRequest):
 
 
 @router.post("/analyze/full", response_model=FullAnalysisResponse)
-async def analyze_full(payload: FullAnalysisRequest, session: AsyncSession = Depends(get_session)):
+async def analyze_full(
+    payload: FullAnalysisRequest,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
     debt_items = _debt.analyze_files(payload.files)
     debt_summary = _debt.generate_summary(debt_items)
 
@@ -280,7 +293,11 @@ async def analyze_full(payload: FullAnalysisRequest, session: AsyncSession = Dep
 
 
 @router.post("/plan/version")
-async def plan_version(payload: VersionPlanRequest, session: AsyncSession = Depends(get_session)):
+async def plan_version(
+    payload: VersionPlanRequest,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
     plan = _vp.generate_plan(
         current_version=payload.current_version,
         debt_summary=payload.debt_summary or None,
@@ -297,7 +314,11 @@ async def plan_version(payload: VersionPlanRequest, session: AsyncSession = Depe
 
 
 @router.get("/analytics/trends")
-async def get_trends(metric: str | None = Query(None), session: AsyncSession = Depends(get_session)):
+async def get_trends(
+    current_user: CurrentUser,
+    metric: str | None = Query(None),
+    session: AsyncSession = Depends(get_session),
+):
     if metric:
         rows = await session.execute(
             select(AnalyticsTrendRecord)
@@ -311,12 +332,15 @@ async def get_trends(metric: str | None = Query(None), session: AsyncSession = D
 
 @router.post("/analytics/record")
 async def record_metric(
+    current_user: CurrentUser,
     metric_name: str = Query(...),
     value: float = Query(...),
     unit: str = Query(default=""),
     repository_id: str = Query(default=""),
     session: AsyncSession = Depends(get_session),
 ):
+    if repository_id:
+        await authorize_repository(session, repository_id, current_user)
     snapshot = _at.record(metric_name, value, unit)
     await _persist_trend(session, snapshot, repository_id)
     return snapshot.to_dict()
@@ -327,6 +351,7 @@ async def record_metric(
 
 @router.get("/recommendations")
 async def list_recommendations(
+    current_user: CurrentUser,
     status: str | None = Query(None),
     grouped: bool = Query(False),
     session: AsyncSession = Depends(get_session),
@@ -337,17 +362,22 @@ async def list_recommendations(
 
 
 @router.get("/recommendations/priority")
-async def recommendations_by_priority():
+async def recommendations_by_priority(current_user: CurrentUser):
     return _rc.get_by_priority()
 
 
 @router.get("/recommendations/stats")
-async def recommendation_stats():
+async def recommendation_stats(current_user: CurrentUser):
     return _rc.get_stats()
 
 
 @router.post("/recommendations/{rec_id}/action")
-async def recommendation_action(rec_id: str, payload: RecommendationAction, session: AsyncSession = Depends(get_session)):
+async def recommendation_action(
+    rec_id: str,
+    payload: RecommendationAction,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
     if payload.action == "approve":
         ok = _rc.approve(rec_id)
     elif payload.action == "dismiss":
@@ -364,7 +394,10 @@ async def recommendation_action(rec_id: str, payload: RecommendationAction, sess
 
 
 @router.get("/brief")
-async def daily_brief(session: AsyncSession = Depends(get_session)):
+async def daily_brief(
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
     from backend.learning.experience_store import ExperienceStore
 
     trends = _at.get_summary()
@@ -372,9 +405,10 @@ async def daily_brief(session: AsyncSession = Depends(get_session)):
     exp_store = ExperienceStore()
     recent_experiences = [e.to_dict() for e in exp_store.list_all(limit=5)]
 
-    repo_result = await session.execute(
-        select(RepositoryRecord).where(RepositoryRecord.is_active == True)
-    )
+    repo_query = select(RepositoryRecord).where(RepositoryRecord.is_active == True)
+    if not is_admin(current_user):
+        repo_query = repo_query.where(RepositoryRecord.owner_id == current_user.id)
+    repo_result = await session.execute(repo_query)
     repos = list(repo_result.scalars().all())
 
     brief = {

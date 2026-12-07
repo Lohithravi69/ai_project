@@ -288,8 +288,8 @@ function FileTreeItem({
 
   // File item
   const isSelected = selectedPath === node.path;
-  const funcsCount = node.file?.symbols_json?.functions?.length || 0;
-  const classesCount = node.file?.symbols_json?.classes?.length || 0;
+  const funcsCount = Array.isArray(node.file?.symbols_json?.functions) ? node.file.symbols_json.functions.length : 0;
+  const classesCount = Array.isArray(node.file?.symbols_json?.classes) ? node.file.symbols_json.classes.length : 0;
 
   return (
     <button

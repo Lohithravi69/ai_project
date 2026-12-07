@@ -598,6 +598,17 @@ class TokenRefreshRequest(BaseModel):
     refresh_token: str = Field(min_length=1)
 
 
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = None
+    all_sessions: bool = False
+
+
+class OwnerBootstrapRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=128)
+    password: str = Field(min_length=12, max_length=128)
+    bootstrap_token: str = Field(default="")
+
+
 class UserRead(BaseModel):
     id: str
     username: str
@@ -615,12 +626,30 @@ class AuthResponse(BaseModel):
 
 
 class ApiKeyResponse(BaseModel):
+    id: str = ""
     api_key: str
     name: str
+    key_prefix: str = ""
+    scopes: list[str] = Field(default_factory=lambda: ["read", "write"])
+    expires_at: datetime | None = None
+
+
+class ApiKeyListItem(BaseModel):
+    id: str
+    name: str
+    key_prefix: str
+    scopes: list[str] = Field(default_factory=list)
+    expires_at: datetime | None = None
+    revoked_at: datetime | None = None
+    last_used_at: datetime | None = None
+    created_at: datetime | None = None
 
 
 class ApiKeyCreateRequest(BaseModel):
     name: str = Field(default="cli", max_length=255)
+    scopes: list[str] = Field(default_factory=lambda: ["read", "write"])
+    expires_in_days: int | None = Field(default=90, ge=1, le=3650)
+    rotate: bool = True
 
 
 # ── Passkey / Biometric schemas ─────────────────────────────────────────────

@@ -7,12 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database.models import ChatMessage, ChatSession, ChunkRecord, FileRecord, RepositoryRecord
 from backend.database.session import get_session
 from backend.monitoring.prometheus import prometheus_response, set_entity_counts
+from backend.security.deps import ROLE_ADMIN, require_roles
 from fastapi.responses import Response
 
 router = APIRouter(prefix="/api", tags=["metrics"])
 
 
-@router.get("/metrics")
+@router.get("/metrics", dependencies=[Depends(require_roles(ROLE_ADMIN))])
 async def metrics(session: AsyncSession = Depends(get_session)) -> Response:
     repository_count = await session.scalar(select(func.count()).select_from(RepositoryRecord))
     file_count = await session.scalar(select(func.count()).select_from(FileRecord))

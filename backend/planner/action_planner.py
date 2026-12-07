@@ -16,7 +16,13 @@ class ActionPlanner:
         self.session = session
         self.registry = ToolRegistry()
 
-    async def create_plan(self, request: ExecutionPlanCreate) -> ExecutionPlanRead:
+    async def create_plan(
+        self,
+        request: ExecutionPlanCreate,
+        *,
+        owner_id: str | None = None,
+        created_by_user_id: str | None = None,
+    ) -> ExecutionPlanRead:
         start = time.perf_counter()
         execution_id = request.execution_id or str(uuid4())
 
@@ -71,6 +77,8 @@ class ActionPlanner:
             approval_required=modifying,
             approval_status="pending" if modifying else "approved",
             execution_id=execution_id,
+            owner_id=owner_id,
+            created_by_user_id=created_by_user_id,
             pipeline_stage="plan",
             metrics_json={"planning_time_ms": duration_ms},
             ai_reasoning_json=request.ai_reasoning.model_dump(),
